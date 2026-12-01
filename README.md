@@ -17,6 +17,14 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 已有备份可在首次解锁后选「从备份恢复」。使用旧版主密码库的用户，首次迁移时还需输入原主密码。
 
+## 软件更新
+
+从 v0.1.1 起，每次启动后首次解锁时，TwinKey 会在后台检查 GitHub 上的最新正式版。发现新版时，首页会显示「查看更新」。也可以在「账户库 → 软件更新」手动检查。
+
+点击「下载并安装」后，应用会核对更新包的字节数和 SHA-256，再替换便携程序和随附的第三方许可文件。可以点击「立即重启」，也可以在下次打开 TwinKey 时使用新版。离线时仍可正常取码。
+
+**v0.1.0 用户需要手动升级一次。** 关闭旧版，下载并解压新版便携包即可继续使用本机账户库。[下载最新便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip)
+
 ## 日常使用
 
 | 操作 | 用法 |
@@ -66,4 +74,4 @@ cargo build --release --locked
 pwsh -NoProfile -File tests/windows-startup.ps1
 ```
 
-GitHub Actions 在推送和拉取请求时运行 Windows 测试并打包。推送版本标签（例如 `v0.1.0`）还会将便携版 ZIP 和 `SHA256SUMS.txt` 发布到对应版本的 GitHub Release。[构建记录](https://github.com/Hunlongyu/TwinKey/actions/workflows/windows.yml)
+GitHub Actions 在推送和拉取请求时运行 Windows 测试并打包。推送与 Cargo 版本一致的正式版标签（例如 `v0.1.1`）后，Actions 会发布便携版 ZIP、`SHA256SUMS.txt` 和供客户端检查更新的 NSH 清单 `latest.json`。[构建记录](https://github.com/Hunlongyu/TwinKey/actions/workflows/windows.yml)

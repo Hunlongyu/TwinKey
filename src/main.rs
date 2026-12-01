@@ -13,9 +13,12 @@ mod system_auth;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod update_install;
+mod updates;
 mod vault;
 
 const WINDOW_TITLE: &str = "TwinKey · 双钥";
+const APP_ID: &str = "local.twinkey.desktop";
 
 #[component]
 fn TwinKey() -> impl IntoElement {
@@ -40,10 +43,10 @@ fn TwinKey() -> impl IntoElement {
 
 fn main() -> impl std::process::Termination {
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<TwinKey>().app_id("local.twinkey.desktop")),
+        platform::AppSource::Rust(platform::Root::of::<TwinKey>().app_id(APP_ID)),
         platform::AppOptions {
             title: WINDOW_TITLE.into(),
-            app_id: "local.twinkey.desktop".into(),
+            app_id: APP_ID.into(),
             single_instance: true,
             appearance: platform::Appearance::Light,
             ..Default::default()

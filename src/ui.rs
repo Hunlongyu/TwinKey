@@ -5,6 +5,7 @@ use crate::{
     qr,
     session::{self, Mode, Session},
     system_auth::{self, Binding},
+    updates,
     vault::{self, LocalFile},
 };
 use nsh_core::element::{
@@ -32,8 +33,20 @@ enum Page {
     Restore(PathBuf),
 }
 
+#[derive(Clone, PartialEq)]
+enum UpdateStatus {
+    Unchecked,
+    Checking,
+    Current,
+    Available(Box<nsh_updater::Available>),
+    Installing,
+    Installed(String),
+    Failed(String),
+}
+
 #[derive(Clone, Copy)]
 struct Ui {
+    owner: Owner,
     session: Stored<Session>,
     logos: Stored<Logos>,
     logo_revision: Signal<u64>,
@@ -46,6 +59,7 @@ struct Ui {
     verification: Stored<Option<Receiver<Result<(LocalFile, Binding)>>>>,
     verifying: Signal<bool>,
     auth_message: Signal<String>,
+    update: Signal<UpdateStatus>,
 }
 
 impl Ui {
@@ -125,8 +139,60 @@ impl Ui {
             })
         {
             self.notice.set(String::new());
+            let check_on_open = page == Page::Home
+                && self
+                    .update
+                    .with_untracked(|s| matches!(s, UpdateStatus::Unchecked));
             self.page.set(page);
+            if check_on_open {
+                self.check_update();
+            }
         }
+    }
+    fn check_update(self) {
+        if !self.update.with_untracked(|s| {
+            matches!(
+                s,
+                UpdateStatus::Unchecked | UpdateStatus::Current | UpdateStatus::Failed(_)
+            )
+        }) {
+            return;
+        }
+        self.update.set(UpdateStatus::Checking);
+        // The job belongs to the window so navigating away or locking cannot orphan its status.
+        self.owner.run(|| {
+            spawn(async move {
+                let status = match blocking(updates::check).await {
+                    Ok(Ok(Some(update))) => UpdateStatus::Available(Box::new(update)),
+                    Ok(Ok(None)) => UpdateStatus::Current,
+                    Ok(Err(error)) => UpdateStatus::Failed(error),
+                    Err(_) => UpdateStatus::Failed("更新检查中断，请重试。".into()),
+                };
+                self.update.set(status);
+            });
+        });
+    }
+    fn install_update(self) {
+        if !self.touch() || self.page.get_untracked() != Page::Vault {
+            return;
+        }
+        let UpdateStatus::Available(update) = self.update.get_untracked() else {
+            return;
+        };
+        let version = update.version.clone();
+        // Restart from the original path after the installer replaces the running binary.
+        nsh_core::restart::remember_program();
+        self.update.set(UpdateStatus::Installing);
+        self.owner.run(|| {
+            spawn(async move {
+                let status = match blocking(move || updates::install(&update)).await {
+                    Ok(Ok(())) => UpdateStatus::Installed(version),
+                    Ok(Err(error)) => UpdateStatus::Failed(error),
+                    Err(_) => UpdateStatus::Failed("安装更新中断，请重新检查。".into()),
+                };
+                self.update.set(status);
+            });
+        });
     }
     fn info(self, message: impl Into<String>) {
         self.notice.set(message.into());
@@ -195,8 +261,10 @@ pub fn root() -> AnyElement {
                 .into_element();
         }
     };
+    crate::update_install::cleanup();
     let logos = Logos::new(session.location.file.with_file_name("icons"));
     let u = Ui {
+        owner: Owner::current(),
         session: stored(session),
         logos: stored(logos),
         logo_revision: signal(0),
@@ -209,6 +277,7 @@ pub fn root() -> AnyElement {
         verification: stored(None),
         verifying: signal(false),
         auth_message: signal(String::new()),
+        update: signal(UpdateStatus::Unchecked),
     };
     set_timeout(Duration::from_millis(120), move || u.begin_unlock());
     // Visible tiles retry after the network returns, even if the list has not changed.
@@ -252,6 +321,26 @@ pub fn root() -> AnyElement {
                 Page::Restore(path) => restore_page(u, path),
             })
         }))
+        .child(when(
+            move || {
+                u.page.get() == Page::Home
+                    && u.update.with(|s| matches!(s, UpdateStatus::Available(_)))
+            },
+            move || {
+                clickable(
+                    row()
+                        .justify_between()
+                        .px(px(19.))
+                        .py(px(9.))
+                        .bg(rgb(TINT))
+                        .hover(|s| s.bg(rgb(PRESSED)))
+                        .child(label("TwinKey 有新版本", 13., INK, FontWeight::MEDIUM))
+                        .child(label("查看更新", 13., ACCENT, FontWeight::SEMIBOLD)),
+                    "查看 TwinKey 更新",
+                    move || u.go(Page::Vault),
+                )
+            },
+        ))
         .child(when(
             move || !u.notice.get().is_empty(),
             move || {
@@ -771,6 +860,50 @@ fn setting_row(
         action,
     )
 }
+
+fn update_card(u: Ui) -> View {
+    let card = view()
+        .p(px(14.))
+        .gap(px(9.))
+        .rounded(px(9.))
+        .bg(rgb(WHITE))
+        .child(label(
+            concat!("TwinKey ", env!("CARGO_PKG_VERSION")),
+            15.,
+            INK,
+            FontWeight::SEMIBOLD,
+        ));
+    let check = move || {
+        if u.touch() && u.page.get_untracked() == Page::Vault {
+            u.check_update();
+        }
+    };
+    match u.update.get() {
+        UpdateStatus::Unchecked => card.child(secondary("检查更新", check)),
+        UpdateStatus::Checking => card.child(note("正在检查更新…")),
+        UpdateStatus::Current => card
+            .child(note("已是最新版本。"))
+            .child(secondary("检查更新", check)),
+        UpdateStatus::Available(update) => {
+            let mut card = card.child(note(format!("可更新至 {}", update.version)));
+            if let Some(notes) = update.notes.filter(|s| !s.trim().is_empty()) {
+                card = card.child(note(notes));
+            }
+            card.child(primary("下载并安装", move || u.install_update()))
+        }
+        UpdateStatus::Installing => card.child(note("正在下载、校验并安装更新…")),
+        UpdateStatus::Installed(version) => card
+            .child(note(format!("已安装 {version}，下次启动生效。")))
+            .child(secondary("立即重启", move || {
+                if u.touch() && u.page.get_untracked() == Page::Vault {
+                    u.lock();
+                    nsh_core::element::desktop::restart();
+                }
+            })),
+        UpdateStatus::Failed(error) => card.child(note(error)).child(secondary("重新检查", check)),
+    }
+}
+
 fn vault_page(u: Ui) -> AnyElement {
     let body = view()
         .p(px(20.))
@@ -793,7 +926,9 @@ fn vault_page(u: Ui) -> AnyElement {
             "选择每行一条 TOTP 链接的 .txt 文件。",
             "file",
             move || import_uri_list(u),
-        ));
+        ))
+        .child(label("软件更新", 19., INK, FontWeight::SEMIBOLD))
+        .child(dynamic(move || update_card(u)));
     view()
         .flex_1()
         .child(

@@ -42,8 +42,7 @@ jobs:
           & ./.github/scripts/third-party-notices.ps1 -OutputPath (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES.txt')
           $archive = Join-Path $dist.FullName 'TwinKey-windows-x64.zip'
           Compress-Archive -Path "$($stage.FullName)/*" -DestinationPath $archive
-          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText((Join-Path $dist.FullName 'SHA256SUMS.txt'), "$digest  TwinKey-windows-x64.zip`n", [Text.Encoding]::ASCII)
+          python .github/scripts/release-metadata.py dist
 
       - name: Upload Windows package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -65,12 +64,16 @@ jobs:
       group: release-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: TwinKey-windows-x64
           path: dist
 
-      - name: Publish portable ZIP and checksum
+      - name: Publish portable ZIP, checksum and update manifest
         working-directory: dist
         shell: bash
         env:
@@ -80,28 +83,39 @@ jobs:
         run: |
           zip=TwinKey-windows-x64.zip
           sha256sum --check SHA256SUMS.txt
+          python3 ../.github/scripts/release-metadata.py . --tag "$TAG"
+          release_flags=()
+          if [[ ${TAG%%+*} == *-* ]]; then release_flags+=(--prerelease --latest=false); fi
 
-          if ! release=$(gh release view "$TAG" --json assets,isDraft); then
-            gh release create "$TAG" "$zip" SHA256SUMS.txt --verify-tag --title "TwinKey $TAG" --generate-notes
+          if ! release=$(gh release view "$TAG" --json assets,isDraft,isPrerelease); then
+            gh release create "$TAG" "$zip" SHA256SUMS.txt latest.json --verify-tag --title "TwinKey $TAG" --generate-notes "${release_flags[@]}"
             exit
           fi
 
           # A retry may find a partially uploaded release. Keep the published ZIP
-          # and its digest together, even if a later rebuild has different bytes.
+          # and its metadata together, even if a later rebuild has different bytes.
           has_asset() {
             jq -e --arg name "$1" '.assets | any(.name == $name)' <<< "$release" > /dev/null
           }
+          if [[ ${#release_flags[@]} != 0 ]] && jq -e '(.isDraft or .isPrerelease) | not' <<< "$release" > /dev/null; then
+            echo "Published prerelease tag $TAG is marked stable" >&2
+            exit 1
+          fi
           if has_asset "$zip"; then
             gh release download "$TAG" --pattern "$zip" --clobber
-            sha256sum "$zip" > SHA256SUMS.txt
+            python3 ../.github/scripts/release-metadata.py . --tag "$TAG"
           fi
           if has_asset SHA256SUMS.txt; then
             gh release download "$TAG" --pattern SHA256SUMS.txt --dir existing
             tr -d '\r' < existing/SHA256SUMS.txt | cmp - <(tr -d '\r' < SHA256SUMS.txt)
           fi
-          for file in "$zip" SHA256SUMS.txt; do
+          if has_asset latest.json; then
+            gh release download "$TAG" --pattern latest.json --dir existing
+            jq -se --slurpfile expected latest.json '. == $expected' existing/latest.json > /dev/null
+          fi
+          for file in "$zip" SHA256SUMS.txt latest.json; do
             if ! has_asset "$file"; then gh release upload "$TAG" "$file"; fi
           done
           if jq -e '.isDraft' <<< "$release" > /dev/null; then
-            gh release edit "$TAG" --draft=false
+            gh release edit "$TAG" --draft=false "${release_flags[@]}"
           fi
