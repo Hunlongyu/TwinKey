@@ -1,0 +1,520 @@
+use crate::{
+    account::{Account, Hash, samples, sort_accounts},
+    session::Session,
+    system_auth::Binding,
+    vault::{self, LocalFile, Location},
+};
+use data_encoding::BASE32_NOPAD;
+use std::{fs, path::PathBuf};
+
+fn open_windows_user(session: &mut Session) {
+    let source = vault::inspect(&session.location.file).unwrap();
+    session.finish_unlock(source, Binding::WindowsUser).unwrap();
+}
+
+#[test]
+fn rfc6238_all_eighteen_vectors() {
+    let times = [
+        59,
+        1111111109,
+        1111111111,
+        1234567890,
+        2000000000,
+        20000000000,
+    ];
+    let cases = [
+        (
+            Hash::SHA1,
+            20,
+            [
+                "94287082", "07081804", "14050471", "89005924", "69279037", "65353130",
+            ],
+        ),
+        (
+            Hash::SHA256,
+            32,
+            [
+                "46119246", "68084774", "67062674", "91819424", "90698825", "77737706",
+            ],
+        ),
+        (
+            Hash::SHA512,
+            64,
+            [
+                "90693936", "25091201", "99943326", "93441116", "38618901", "47863826",
+            ],
+        ),
+    ];
+    for (alg, length, want) in cases {
+        let seed = "1234567890".repeat(7);
+        let a = Account::manual(
+            "RFC",
+            "demo",
+            &BASE32_NOPAD.encode(&seed.as_bytes()[..length]),
+            alg,
+            8,
+            30,
+        )
+        .unwrap();
+        for (t, expected) in times.into_iter().zip(want) {
+            assert_eq!(a.code(t), expected);
+        }
+    }
+}
+
+#[test]
+fn uri_and_period_boundaries() {
+    let a = Account::from_uri("otpauth://totp/Acme%3Ahello%2Btag%40example.org?secret=jbswy3dpehpk3pxp&algorithm=SHA256&digits=8&period=60").unwrap();
+    assert_eq!(
+        (&*a.issuer, &*a.name, a.digits, a.period),
+        ("Acme", "hello+tag@example.org", 8, 60)
+    );
+    assert_eq!(a.code(0), a.code(59));
+    assert_ne!(a.code(59), a.code(60));
+    for bad in [
+        "otpauth://hotp/abc?secret=MY",
+        "otpauth://totp/a?secret=XYZ!!",
+        "otpauth://totp/x?secret=MY&period=0",
+        "otpauth://totp/x?secret=MY&digits=10",
+        "otpauth://totp/x",
+    ] {
+        assert!(Account::from_uri(bad).is_err());
+    }
+}
+
+#[test]
+fn qr_png_decodes_offline() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/public-totp.png");
+    let a = crate::qr::Source::File(path).read().unwrap();
+    assert_eq!((&*a.issuer, &*a.name), ("Fixture", "demo"));
+    assert_eq!(a.code(0), "282760");
+}
+
+#[test]
+fn equal_count_keeps_display_order() {
+    let mut list = samples();
+    list[3].copies = 1;
+    sort_accounts(&mut list);
+    assert_eq!(list[0].issuer, "Figma");
+    list[2].copies = 1;
+    sort_accounts(&mut list);
+    assert_eq!((&*list[0].issuer, &*list[1].issuer), ("Figma", "Google"));
+}
+
+#[test]
+fn count_only_successful_copies_and_reopen_in_rank_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || Location::at(dir.path().into()).and_then(Session::at);
+    let mut session = start().unwrap();
+    open_windows_user(&mut session);
+    session
+        .mutate(|list| {
+            *list = samples();
+            Ok(())
+        })
+        .unwrap();
+    let id = session.accounts[4].id;
+    assert!(
+        session
+            .copy_with(id, |_| Err("clipboard busy".into()))
+            .is_err()
+    );
+    assert_eq!(session.accounts[4].copies, 0);
+    session
+        .copy_with(id, |code| {
+            assert_eq!(code.len(), 6);
+            assert!(code.bytes().all(|b| b.is_ascii_digit()));
+            Ok(None)
+        })
+        .unwrap();
+    drop(session);
+    let mut reopened = start().unwrap();
+    open_windows_user(&mut reopened);
+    assert_eq!(
+        (reopened.accounts[0].id, reopened.accounts[0].copies),
+        (id, 1)
+    );
+    reopened.active -= std::time::Duration::from_secs(301);
+    assert!(
+        reopened
+            .copy_with(id, |_| panic!("idle session cannot copy"))
+            .is_err()
+    );
+}
+
+#[test]
+fn encrypted_backup_merge_lock_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || Location::at(dir.path().into()).and_then(Session::at);
+    let mut s = start().unwrap();
+    assert!(matches!(s.mode, crate::session::Mode::Locked));
+    assert!(s.accounts.is_empty());
+    assert!(s.mutate(|_| Ok(())).is_err());
+    assert!(Location::at(dir.path().into()).is_err());
+    open_windows_user(&mut s);
+    assert!(s.accounts.is_empty());
+    let mut account = samples().remove(1);
+    account.copies = 5;
+    s.mutate(|list| {
+        list.push(account);
+        Ok(())
+    })
+    .unwrap();
+    let backup = dir.path().join("archive.twinkey");
+    s.export(&backup, "correct demo passphrase").unwrap();
+    assert!(
+        s.export(&s.location.file, "correct demo passphrase")
+            .is_err()
+    );
+    let bytes = fs::read(&backup).unwrap();
+    assert!(!bytes.windows(6).any(|v| v == b"Google"));
+    assert!(vault::read_backup(&backup, "wrong password").is_err());
+    assert_eq!(s.restore(&backup, "correct demo passphrase").unwrap(), 0);
+    s.mutate(|list| {
+        list.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.restore(&backup, "correct demo passphrase").unwrap(), 1);
+    assert_eq!(s.accounts[0].copies, 5);
+    s.lock();
+    assert!(s.accounts.is_empty());
+    drop(s);
+    let mut reopened = start().unwrap();
+    assert!(reopened.accounts.is_empty());
+    assert!(matches!(reopened.mode, crate::session::Mode::Locked));
+    open_windows_user(&mut reopened);
+    assert_eq!(
+        (
+            reopened.accounts[0].issuer.as_str(),
+            reopened.accounts[0].copies
+        ),
+        ("Google", 5)
+    );
+    let mut tampered = bytes;
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(&backup, tampered).unwrap();
+    assert!(
+        reopened
+            .restore(&backup, "correct demo passphrase")
+            .is_err()
+    );
+    assert_eq!(reopened.accounts.len(), 1);
+}
+
+#[test]
+fn import_uri_list_merges_atomically_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tokens.txt");
+    let first = "otpauth://totp/Demo:one?secret=MY";
+    let second = "otpauth://totp/Demo:two?secret=MY&algorithm=SHA256&digits=8&period=60";
+    fs::write(
+        &path,
+        format!("\u{feff} {first}\r\n\r\n{second}\n{second}  \n"),
+    )
+    .unwrap();
+    let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
+    assert!(session.import_uri_list(&path).is_err());
+    open_windows_user(&mut session);
+    let mut existing = Account::from_uri(first).unwrap();
+    existing.favorite = true;
+    existing.copies = 7;
+    let id = existing.id;
+    session
+        .mutate(|items| {
+            items.push(existing);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.import_uri_list(&path).unwrap(), 1);
+    assert_eq!(session.import_uri_list(&path).unwrap(), 0);
+    session.lock();
+    open_windows_user(&mut session);
+    assert_eq!(session.accounts.len(), 2);
+    assert_eq!(
+        (
+            session.accounts[0].id,
+            session.accounts[0].copies,
+            session.accounts[0].favorite
+        ),
+        (id, 7, true)
+    );
+    let a = &session.accounts[1];
+    assert_eq!(
+        (&*a.name, a.hash, a.digits, a.period),
+        ("two", Hash::SHA256, 8, 60)
+    );
+
+    let original = fs::read(&session.location.file).unwrap();
+    for invalid in [
+        "otpauth://hotp/Demo?secret=MY",
+        "otpauth://totp/Steam:me?issuer=Steam&secret=MY",
+        "invalid line",
+    ] {
+        fs::write(
+            &path,
+            format!("\notpauth://totp/new?secret=OA\n\n{invalid}"),
+        )
+        .unwrap();
+        assert!(
+            session
+                .import_uri_list(&path)
+                .is_err_and(|e| e.contains("第 4 行"))
+        );
+    }
+    for invalid in [&b" \r\n"[..], &[0xff, 0xfe, 0][..]] {
+        fs::write(&path, invalid).unwrap();
+        assert!(session.import_uri_list(&path).is_err());
+    }
+    fs::write(&path, format!("{first}\n").repeat(vault::MAX_ACCOUNTS + 1)).unwrap();
+    assert!(session.import_uri_list(&path).is_err());
+    assert_eq!(session.accounts.len(), 2);
+    assert_eq!(fs::read(&session.location.file).unwrap(), original);
+}
+
+#[test]
+fn restore_2faguard_v1_and_reject_damaged_backups() {
+    // The public fixture uses the RFC 6238 seeds and was encrypted independently with libsodium.
+    let fixture = include_bytes!("../tests/fixtures/public-2faguard-v1.2fabackup");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.backup");
+    fs::write(&path, fixture).unwrap();
+    let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
+    open_windows_user(&mut session);
+    let password = "示例🔑";
+    assert_eq!(session.restore(&path, password).unwrap(), 3);
+    assert_eq!(session.restore(&path, password).unwrap(), 0);
+    session.lock();
+    open_windows_user(&mut session);
+    let [sha1, sha256, sha512] = &session.accounts[..] else {
+        panic!("expected three accounts")
+    };
+    assert_eq!(
+        (&*sha1.name, sha1.digits, sha1.period),
+        ("未设置账户名", 6, 30)
+    );
+    assert_eq!(
+        (&*sha256.issuer, &*sha256.name),
+        ("示例", "reader@example.org")
+    );
+    assert_eq!(sha256.period, 60);
+    assert_eq!(sha1.code(59), "287082");
+    assert_eq!(sha256.code(119), "46119246");
+    assert_eq!(sha512.code(59), "90693936");
+
+    let saved = fs::read(&session.location.file).unwrap();
+    assert!(session.restore(&path, "incorrect").is_err());
+    let mut tampered = fixture.to_vec();
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(&path, &tampered).unwrap();
+    assert!(session.restore(&path, password).is_err());
+    for size in [0, 15, 16, 31, 47, 63, 95] {
+        fs::write(&path, &fixture[..size]).unwrap();
+        assert!(session.restore(&path, password).is_err());
+    }
+    assert_eq!(session.accounts.len(), 3);
+    assert_eq!(fs::read(&session.location.file).unwrap(), saved);
+}
+
+#[test]
+fn stratum_encrypted_backup_restores_and_authenticates_before_merge() {
+    // The fixture was encrypted with argon2-cffi and AESGCM using public RFC 6238 seeds.
+    let fixture = include_bytes!("../tests/fixtures/public-stratum.stratum");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.backup");
+    fs::write(&path, fixture).unwrap();
+    let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
+    open_windows_user(&mut session);
+    let password = "示例🔑";
+    assert_eq!(session.restore(&path, password).unwrap(), 3);
+    assert_eq!(session.restore(&path, password).unwrap(), 0);
+    session.lock();
+    open_windows_user(&mut session);
+    let [sha256, sha1, sha512] = &session.accounts[..] else {
+        panic!("expected three accounts")
+    };
+    assert_eq!(
+        (&*sha256.issuer, &*sha256.name),
+        ("示例", "demo@example.org")
+    );
+    assert_eq!((sha256.copies, sha256.period), (7, 60));
+    assert_eq!(sha1.name, "未设置账户名");
+    assert_eq!(sha1.code(59), "287082");
+    assert_eq!(sha256.code(119), "46119246");
+    assert_eq!(sha512.code(59), "90693936");
+
+    let saved = fs::read(&session.location.file).unwrap();
+    assert!(session.restore(&path, "incorrect").is_err());
+    let mut tampered = fixture.to_vec();
+    *tampered.last_mut().unwrap() ^= 1;
+    fs::write(&path, tampered).unwrap();
+    assert!(session.restore(&path, password).is_err());
+    for size in [16, 31, 43, 59] {
+        fs::write(&path, &fixture[..size]).unwrap();
+        assert!(session.restore(&path, password).is_err());
+    }
+    fs::write(&path, b"AuthenticatorPro").unwrap();
+    assert!(
+        session
+            .restore(&path, password)
+            .is_err_and(|e| e.contains("旧版"))
+    );
+    assert_eq!(fs::read(&session.location.file).unwrap(), saved);
+}
+
+#[test]
+fn twofas_v4_restores_password_protected_and_plaintext_accounts() {
+    // Independent PBKDF2/AESGCM fixture with public RFC 6238 seeds.
+    let fixture = include_bytes!("../tests/fixtures/public-twofas-v4.2fas");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.backup");
+    let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
+    open_windows_user(&mut session);
+    fs::write(&path, fixture).unwrap();
+    let password = "示例🔑";
+    assert_eq!(session.restore(&path, password).unwrap(), 2);
+    assert_eq!(session.restore(&path, password).unwrap(), 0);
+    session.lock();
+    open_windows_user(&mut session);
+    let [a, b] = &session.accounts[..] else {
+        panic!("expected two accounts")
+    };
+    assert_eq!((&*a.issuer, &*a.name), ("示例服务", "reader@example.org"));
+    assert_eq!(a.code(59), "287082");
+    assert_eq!((&*b.issuer, &*b.name, b.period), ("Demo", "example", 60));
+    assert_eq!(b.code(119), "46119246");
+    let before = fs::read(&session.location.file).unwrap();
+    assert!(session.restore(&path, "wrong").is_err());
+    let clear = serde_json::json!({
+        "name":"Public", "secret":"MY", "otp":{"account":"demo", "tokenType":"TOTP"}
+    });
+    for field in ["reference", "servicesEncrypted"] {
+        let mut broken: serde_json::Value = serde_json::from_slice(fixture).unwrap();
+        let mut changed = broken[field].as_str().unwrap().to_owned();
+        changed.replace_range(..1, if changed.starts_with('A') { "B" } else { "A" });
+        broken[field] = changed.into();
+        broken["services"] = serde_json::json!([clear]);
+        fs::write(&path, serde_json::to_vec(&broken).unwrap()).unwrap();
+        assert!(session.restore(&path, password).is_err());
+    }
+    let mut plain = serde_json::json!({"schemaVersion":4, "services":[clear, {
+        "name":"Counter", "secret":"OA", "otp":{"tokenType":"HOTP"}
+    }]});
+    fs::write(&path, serde_json::to_vec(&plain).unwrap()).unwrap();
+    assert!(
+        session
+            .restore(&path, "")
+            .is_err_and(|e| e.contains("第 2 个账户"))
+    );
+    plain["services"] = serde_json::json!([clear]);
+    plain["schemaVersion"] = 5.into();
+    fs::write(&path, serde_json::to_vec(&plain).unwrap()).unwrap();
+    assert!(session.restore(&path, "").is_err());
+    plain["schemaVersion"] = 4.into();
+    fs::write(&path, format!("\u{feff}  {plain}")).unwrap();
+    assert!(session.restore(&path, password).is_err());
+    assert_eq!(fs::read(&session.location.file).unwrap(), before);
+    assert_eq!(session.restore(&path, "").unwrap(), 1);
+}
+
+#[test]
+fn restore_portable_backup_to_windows_user_preserves_ranking() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = || Location::at(dir.path().join("local")).and_then(Session::at);
+    let backup = dir.path().join("backup.twinkey");
+    let password = "backup test passphrase";
+    let mut items = samples();
+    items[3].copies = 9;
+    let first_id = items[3].id;
+    vault::write(
+        &backup,
+        &vault::Key::create(password).unwrap(),
+        &items,
+        true,
+    )
+    .unwrap();
+    let mut s = start().unwrap();
+    assert!(s.restore(&backup, password).is_err());
+    assert!(!s.location.file.exists());
+    open_windows_user(&mut s);
+    assert!(s.restore(&backup, "incorrect").is_err());
+    assert!(s.accounts.is_empty());
+    assert_eq!(s.restore(&backup, password).unwrap(), items.len());
+    assert_eq!(s.accounts[0].id, first_id);
+    drop(s);
+    let mut reopened = start().unwrap();
+    assert!(matches!(reopened.mode, crate::session::Mode::Locked));
+    open_windows_user(&mut reopened);
+    assert_eq!(
+        (reopened.accounts[0].id, reopened.accounts[0].copies),
+        (first_id, 9)
+    );
+}
+
+#[test]
+fn migration_requires_old_password_and_preserves_legacy_data_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
+    let password = "legacy passphrase";
+    let mut items = samples();
+    items[1].copies = 42;
+    vault::write(
+        &s.location.file,
+        &vault::Key::create(password).unwrap(),
+        &items,
+        true,
+    )
+    .unwrap();
+    let old = fs::read(&s.location.file).unwrap();
+    assert!(s.migrate(password).is_err());
+    open_windows_user(&mut s);
+    assert!(s.accounts.is_empty());
+    assert!(s.migrate("incorrect").is_err());
+    assert_eq!(fs::read(&s.location.file).unwrap(), old);
+    s.migrate(password).unwrap();
+    assert_eq!(
+        vault::inspect(&s.location.file).unwrap(),
+        LocalFile::Windows(None)
+    );
+    s.lock();
+    open_windows_user(&mut s);
+    assert_eq!((s.accounts[0].id, s.accounts[0].copies), (items[1].id, 42));
+    assert_eq!(s.accounts.len(), items.len());
+}
+
+#[test]
+fn enabling_hello_upgrades_windows_vault_and_prevents_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
+    open_windows_user(&mut s);
+    s.mutate(|accounts| {
+        *accounts = samples();
+        Ok(())
+    })
+    .unwrap();
+    s.lock();
+    let challenge = [7u8; 32];
+    let signed = |value| Binding::Hello {
+        challenge,
+        entropy: zeroize::Zeroizing::new([value; 32]),
+    };
+    s.finish_unlock(LocalFile::Windows(None), signed(11))
+        .unwrap();
+    s.lock();
+    let pinned = LocalFile::Windows(Some(challenge));
+    assert_eq!(vault::inspect(&s.location.file).unwrap(), pinned);
+    assert!(s.finish_unlock(pinned, Binding::WindowsUser).is_err());
+    assert!(s.finish_unlock(pinned, signed(12)).is_err());
+    assert!(s.accounts.is_empty());
+    let original = fs::read(&s.location.file).unwrap();
+    let mut stripped = b"TWINKEY2\0".to_vec();
+    stripped.extend_from_slice(&original[9 + challenge.len()..]);
+    fs::write(&s.location.file, stripped).unwrap();
+    assert!(
+        s.finish_unlock(LocalFile::Windows(None), Binding::WindowsUser)
+            .is_err()
+    );
+    fs::write(&s.location.file, original).unwrap();
+    s.finish_unlock(pinned, signed(11)).unwrap();
+    assert_eq!(s.accounts.len(), 6);
+}

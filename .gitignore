@@ -1,0 +1,9 @@
+/target/
+*.twinkey
+*.2fabackup
+*.stratum
+*.authpro
+*.2fas
+!/tests/fixtures/public-*.2fabackup
+!/tests/fixtures/public-*.stratum
+!/tests/fixtures/public-*.2fas
