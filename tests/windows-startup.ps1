@@ -124,6 +124,15 @@ function Wait-ForVaultWindow($process) {
         if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'TwinKey · 双钥') {
             $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
             if (Find-Control $window '添加账户' ([Windows.Automation.ControlType]::Button)) { return $window }
+            if (Find-Control $window '账户库密码' ([Windows.Automation.ControlType]::Edit)) {
+                Fill '账户库密码' $testVaultPassword
+                if (Find-Control $window '确认账户库密码' ([Windows.Automation.ControlType]::Edit)) {
+                    Fill '确认账户库密码' $testVaultPassword
+                    Press '保存并解锁'
+                } else {
+                    Press '解锁'
+                }
+            }
         }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -132,6 +141,7 @@ function Wait-ForVaultWindow($process) {
 
 try {
     $env:LOCALAPPDATA = $data
+    $testVaultPassword = [Guid]::NewGuid().ToString()
     # Launch as a foreground desktop app. Only observe initially: showing a
     # hidden host from the test would mask a missing application window.
     $app = Start-Process -FilePath $exe -WindowStyle Normal -PassThru

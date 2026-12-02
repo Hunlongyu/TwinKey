@@ -1,10 +1,9 @@
 use crate::account::{Account, Hash, Result};
-use crate::vault::MAX_ACCOUNTS;
+use crate::vault::{MAX_ACCOUNTS, argon2id_key};
 use aegis::aegis256::Aegis256;
-use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ring::aead;
 use serde::Deserialize;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use zeroize::ZeroizeOnDrop;
 
 pub mod twofas;
 
@@ -89,27 +88,12 @@ impl Token {
     }
 }
 
-fn derive_key(
-    password: &str,
-    salt: &[u8; 16],
-    memory_kib: u32,
-    lanes: u32,
-) -> Result<Zeroizing<[u8; 32]>> {
-    let params = Params::new(memory_kib, 3, lanes, Some(32)).expect("fixed backup parameters");
-    let mut memory = Zeroizing::new(vec![Block::new(); params.block_count()]);
-    let mut key = Zeroizing::new([0u8; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into_with_memory(password.as_bytes(), salt, &mut *key, &mut *memory)
-        .map_err(|_| "无法从备份密码派生密钥。")?;
-    Ok(key)
-}
-
 pub fn open_guard(data: &mut [u8], password: &str) -> Result<Vec<Account>> {
     let truncated = "2FAGuard 备份不完整。";
     let (salt, rest) = data.split_first_chunk_mut::<16>().ok_or(truncated)?;
     let (nonce, sealed) = rest.split_first_chunk_mut::<32>().ok_or(truncated)?;
     let (payload, tag) = sealed.split_last_chunk_mut::<32>().ok_or(truncated)?;
-    let key = derive_key(password, salt, 67_108, 1)?;
+    let key = argon2id_key(password, salt, 67_108, 1)?;
     Aegis256::<32>::new(&key, nonce)
         .decrypt_in_place(payload, tag, &[])
         .map_err(|_| "密码不正确，或文件已损坏。")?;
@@ -132,7 +116,7 @@ pub fn open_stratum(data: &mut [u8], password: &str) -> Result<Vec<Account>> {
     if sealed.len() < aead::AES_256_GCM.tag_len() {
         return Err(truncated.into());
     }
-    let key = derive_key(password, salt, 65_536, 4)?;
+    let key = argon2id_key(password, salt, 65_536, 4)?;
     let cipher = aead::UnboundKey::new(&aead::AES_256_GCM, &*key).expect("32-byte AES key");
     let plain = aead::LessSafeKey::new(cipher)
         .open_in_place(

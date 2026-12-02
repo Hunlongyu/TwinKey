@@ -7,9 +7,16 @@ use crate::{
 use data_encoding::BASE32_NOPAD;
 use std::{fs, path::PathBuf};
 
+const LOCAL_PASSWORD: &str = "test vault passphrase";
+
 fn open_windows_user(session: &mut Session) {
     let source = vault::inspect(&session.location.file).unwrap();
     session.finish_unlock(source, Binding::WindowsUser).unwrap();
+    if matches!(session.mode, crate::session::Mode::Password(_)) {
+        session
+            .unlock_password(LOCAL_PASSWORD, Some(LOCAL_PASSWORD))
+            .unwrap();
+    }
 }
 
 #[test]
@@ -273,6 +280,42 @@ fn import_uri_list_merges_atomically_and_persists() {
 }
 
 #[test]
+fn webdav_queues_each_successful_import_once_and_keeps_concurrent_additions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
+    open_windows_user(&mut s);
+    let config =
+        crate::webdav::Config::new("https://example.com/dav", "", "", "test password").unwrap();
+    s.configure_webdav(Some(config)).unwrap();
+    let (_, initial, _) = s.next_upload().unwrap();
+    let file = dir.path().join("batch.txt");
+    fs::write(
+        &file,
+        "otpauth://totp/One?secret=MY\notpauth://totp/Two?secret=OA",
+    )
+    .unwrap();
+    assert_eq!(s.import_uri_list(&file).unwrap(), 2);
+    assert_eq!(s.import_uri_list(&file).unwrap(), 0);
+    fs::write(&file, "otpauth://totp/Three?secret=ME\ninvalid").unwrap();
+    assert!(s.import_uri_list(&file).is_err());
+    s.uploaded(initial).unwrap();
+    let (_, batch, accounts) = s.next_upload().unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(s.restore_webdav(samples()).unwrap(), 6);
+    s.lock();
+    assert!(s.next_upload().is_none());
+    open_windows_user(&mut s);
+    assert_eq!(s.next_upload().unwrap().1, batch);
+    s.uploaded(batch).unwrap();
+    assert!(s.next_upload().is_none());
+    s.configure_webdav(None).unwrap();
+    s.lock();
+    open_windows_user(&mut s);
+    assert!(s.webdav.is_none());
+    assert_eq!(s.accounts.len(), 8);
+}
+
+#[test]
 fn restore_2faguard_v1_and_reject_damaged_backups() {
     // The public fixture uses the RFC 6238 seeds and was encrypted independently with libsodium.
     let fixture = include_bytes!("../tests/fixtures/public-2faguard-v1.2fabackup");
@@ -452,69 +495,93 @@ fn restore_portable_backup_to_windows_user_preserves_ranking() {
 }
 
 #[test]
-fn migration_requires_old_password_and_preserves_legacy_data_on_failure() {
+fn new_vault_uses_a_separate_file_and_rejects_retired_formats() {
     let dir = tempfile::tempdir().unwrap();
+    let previous = dir.path().join("vault.twinkey");
+    let old = b"TWINKEY2\0example";
+    fs::write(&previous, old).unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
-    let password = "legacy passphrase";
-    let mut items = samples();
-    items[1].copies = 42;
-    vault::write(
-        &s.location.file,
-        &vault::Key::create(password).unwrap(),
-        &items,
-        true,
-    )
-    .unwrap();
-    let old = fs::read(&s.location.file).unwrap();
-    assert!(s.migrate(password).is_err());
+    assert_eq!(vault::inspect(&s.location.file).unwrap(), LocalFile::New);
     open_windows_user(&mut s);
-    assert!(s.accounts.is_empty());
-    assert!(s.migrate("incorrect").is_err());
-    assert_eq!(fs::read(&s.location.file).unwrap(), old);
-    s.migrate(password).unwrap();
-    assert_eq!(
-        vault::inspect(&s.location.file).unwrap(),
-        LocalFile::Windows(None)
-    );
+    assert_eq!(fs::read(previous).unwrap(), old);
     s.lock();
-    open_windows_user(&mut s);
-    assert_eq!((s.accounts[0].id, s.accounts[0].copies), (items[1].id, 42));
-    assert_eq!(s.accounts.len(), items.len());
+    for retired in [b"TWINKEY1".as_slice(), old, b"TWINKEY2\x01", b"TWINKEY3\0"] {
+        fs::write(&s.location.file, retired).unwrap();
+        assert!(vault::inspect(&s.location.file).is_err());
+        assert!(
+            s.finish_unlock(LocalFile::New, Binding::WindowsUser)
+                .is_err()
+        );
+        assert_eq!(fs::read(&s.location.file).unwrap(), retired);
+    }
 }
 
 #[test]
-fn enabling_hello_upgrades_windows_vault_and_prevents_fallback() {
+fn hello_vault_requires_its_original_signing_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
-    open_windows_user(&mut s);
-    s.mutate(|accounts| {
-        *accounts = samples();
-        Ok(())
-    })
-    .unwrap();
-    s.lock();
     let challenge = [7u8; 32];
     let signed = |value| Binding::Hello {
         challenge,
         entropy: zeroize::Zeroizing::new([value; 32]),
     };
-    s.finish_unlock(LocalFile::Windows(None), signed(11))
-        .unwrap();
+    s.finish_unlock(LocalFile::New, signed(11)).unwrap();
+    s.mutate(|list| {
+        *list = samples();
+        Ok(())
+    })
+    .unwrap();
     s.lock();
-    let pinned = LocalFile::Windows(Some(challenge));
-    assert_eq!(vault::inspect(&s.location.file).unwrap(), pinned);
-    assert!(s.finish_unlock(pinned, Binding::WindowsUser).is_err());
-    assert!(s.finish_unlock(pinned, signed(12)).is_err());
+    let format = LocalFile::Hello(challenge);
+    assert_eq!(vault::inspect(&s.location.file).unwrap(), format);
+    assert!(s.finish_unlock(format, Binding::WindowsUser).is_err());
+    assert!(s.finish_unlock(format, signed(12)).is_err());
     assert!(s.accounts.is_empty());
-    let original = fs::read(&s.location.file).unwrap();
-    let mut stripped = b"TWINKEY2\0".to_vec();
-    stripped.extend_from_slice(&original[9 + challenge.len()..]);
-    fs::write(&s.location.file, stripped).unwrap();
+    s.finish_unlock(format, signed(11)).unwrap();
+    assert_eq!(s.accounts.len(), 6);
+}
+
+#[test]
+fn windows_user_vault_requires_a_confirmed_password_and_rejects_wrong_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
+    s.finish_unlock(LocalFile::New, Binding::WindowsUser)
+        .unwrap();
+    assert!(s.unlock_password("short", Some("short")).is_err());
+    assert!(s.unlock_password(LOCAL_PASSWORD, Some("mismatch")).is_err());
+    assert!(!s.location.file.exists());
+    s.unlock_password(LOCAL_PASSWORD, Some(LOCAL_PASSWORD))
+        .unwrap();
+    s.mutate(|list| {
+        *list = samples();
+        Ok(())
+    })
+    .unwrap();
+    let sealed = fs::read(&s.location.file).unwrap();
+    let format = vault::inspect(&s.location.file).unwrap();
+    assert!(matches!(format, LocalFile::Password(_)));
+    s.lock();
+    s.finish_unlock(format, Binding::WindowsUser).unwrap();
+    assert!(s.mutate(|_| Ok(())).is_err());
+    assert!(s.unlock_password("incorrect passphrase", None).is_err());
+    assert!(s.accounts.is_empty());
+    assert_eq!(fs::read(&s.location.file).unwrap(), sealed);
+    s.unlock_password(LOCAL_PASSWORD, None).unwrap();
+    assert_eq!(s.accounts.len(), 6);
+}
+
+#[test]
+fn new_windows_vault_waits_for_password_and_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
+    s.finish_unlock(LocalFile::New, Binding::WindowsUser)
+        .unwrap();
+    assert!(!s.location.file.exists());
+    s.active -= std::time::Duration::from_secs(301);
     assert!(
-        s.finish_unlock(LocalFile::Windows(None), Binding::WindowsUser)
+        s.unlock_password(LOCAL_PASSWORD, Some(LOCAL_PASSWORD))
             .is_err()
     );
-    fs::write(&s.location.file, original).unwrap();
-    s.finish_unlock(pinned, signed(11)).unwrap();
-    assert_eq!(s.accounts.len(), 6);
+    assert!(matches!(s.mode, crate::session::Mode::Locked));
+    assert!(!s.location.file.exists());
 }

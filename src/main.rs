@@ -16,6 +16,7 @@ mod ui;
 mod update_install;
 mod updates;
 mod vault;
+mod webdav;
 
 const WINDOW_TITLE: &str = "TwinKey · 双钥";
 const APP_ID: &str = "local.twinkey.desktop";

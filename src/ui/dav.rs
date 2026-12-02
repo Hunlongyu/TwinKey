@@ -1,0 +1,244 @@
+use super::*;
+use crate::webdav::{self, Config};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Task {
+    Idle,
+    Upload,
+    Restore,
+}
+
+impl Ui {
+    pub(super) fn upload_pending(self) {
+        if self.dav_task.get_untracked() != Task::Idle {
+            return;
+        }
+        let Some((config, id, accounts)) = self.session.with(|s| s.next_upload()) else {
+            return;
+        };
+        let cancelled = self.dav_cancelled.with(|flag| flag.clone());
+        self.dav_task.set(Task::Upload);
+        self.dav_message.set(String::new());
+        self.owner.run(|| {
+            spawn(async move {
+                let result = blocking(move || webdav::upload(&config, id, &accounts))
+                    .await
+                    .map_err(|_| "备份中断，请重试。".to_owned())
+                    .and_then(|result| result);
+                self.dav_task.set(Task::Idle);
+                if !cancelled.load(Ordering::Relaxed) {
+                    match result.and_then(|()| self.session.with(|s| s.uploaded(id))) {
+                        Ok(()) => self.dav_message.set("备份已完成。".into()),
+                        Err(e) => {
+                            self.dav_message.set(e);
+                            self.info("WebDAV 备份未完成，可在账户库中重试。");
+                            return;
+                        }
+                    }
+                    self.changed();
+                }
+                self.upload_pending();
+            })
+        });
+    }
+
+    fn restore_dav(self, config: Config) {
+        if self.dav_task.get_untracked() != Task::Idle || !self.touch() {
+            return;
+        }
+        let cancelled = self.dav_cancelled.with(|flag| flag.clone());
+        let worker_flag = cancelled.clone();
+        self.dav_task.set(Task::Restore);
+        self.dav_message.set(String::new());
+        self.owner.run(|| {
+            spawn(async move {
+                let result = blocking(move || webdav::restore(&config, &worker_flag))
+                    .await
+                    .map_err(|_| "恢复中断，请重试。".to_owned())
+                    .and_then(|result| result);
+                self.dav_task.set(Task::Idle);
+                if !cancelled.load(Ordering::Relaxed) {
+                    match result
+                        .and_then(|accounts| self.session.with(|s| s.restore_webdav(accounts)))
+                    {
+                        Ok(n) => {
+                            self.changed();
+                            if self.page.get_untracked() == Page::WebDav {
+                                self.go(Page::Home);
+                            }
+                            self.info(if n == 0 {
+                                "恢复完成，没有新账户。".into()
+                            } else {
+                                format!("已从 WebDAV 恢复 {n} 个账户")
+                            });
+                        }
+                        Err(e) => self.dav_message.set(e),
+                    }
+                }
+                self.upload_pending();
+            })
+        });
+    }
+}
+
+pub(super) fn page(u: Ui) -> AnyElement {
+    let body = view().child(dynamic(move || {
+        u.revision.get();
+        let directory = u
+            .session
+            .with(|s| s.webdav.as_ref().map(|b| b.config.directory.clone()));
+        match directory {
+            Some(directory) => configured(u, directory),
+            None => setup(u),
+        }
+    }));
+    sheet(u, "WebDAV 自动备份", Page::Vault, body)
+}
+
+fn actions(u: Ui, buttons: impl Fn() -> View + 'static) -> View {
+    view()
+        .gap(px(10.))
+        .child(dynamic(move || match u.dav_task.get() {
+            Task::Upload => view().child(note("正在上传加密备份…")),
+            Task::Restore => view().child(note("正在下载并验证备份…")),
+            Task::Idle => buttons(),
+        }))
+        .child(when(
+            move || !u.dav_message.get().is_empty(),
+            move || {
+                text(move || u.dav_message.get())
+                    .text_size(px(13.))
+                    .text_color(rgb(INK))
+            },
+        ))
+}
+
+fn configured(u: Ui, directory: String) -> View {
+    let pending = u
+        .session
+        .with(|s| s.webdav.as_ref().map_or(0, |b| b.pending.len()));
+    let status = if pending == 0 {
+        "已启用 · 没有待传账户".into()
+    } else {
+        format!("已启用 · {pending} 批待备份")
+    };
+    view()
+        .gap(px(14.))
+        .child(label(status, 16., INK, FontWeight::SEMIBOLD))
+        .child(note(directory))
+        .child(actions(u, move || {
+            let mut buttons = view().gap(px(10.));
+            if pending > 0 {
+                buttons = buttons.child(primary("重试待传备份", move || {
+                    if u.touch() {
+                        u.upload_pending();
+                    }
+                }));
+            }
+            buttons
+                .child(secondary("从 WebDAV 恢复", move || {
+                    if let Some(config) = u
+                        .session
+                        .with(|s| s.webdav.as_ref().map(|b| b.config.clone()))
+                    {
+                        u.restore_dav(config);
+                    }
+                }))
+                .child(secondary("关闭自动备份", move || {
+                    if !u.touch() {
+                        return;
+                    }
+                    match u.session.with(|s| s.configure_webdav(None)) {
+                        Ok(()) => {
+                            u.dav_message.set(String::new());
+                            u.changed();
+                            u.info("自动备份已关闭，远端文件已保留。");
+                        }
+                        Err(e) => u.info(e),
+                    }
+                }))
+        }))
+}
+
+fn setup(u: Ui) -> View {
+    let directory = signal(String::new());
+    let username = signal(String::new());
+    let password = signal(String::new());
+    let backup = signal(String::new());
+    let confirm = signal(String::new());
+    let mode = signal(0usize);
+    let submit = move || {
+        if !u.touch() || u.dav_task.get_untracked() != Task::Idle {
+            return;
+        }
+        let config = Config::new(
+            &directory.get_untracked(),
+            &username.get_untracked(),
+            &password.get_untracked(),
+            &backup.get_untracked(),
+        );
+        let config = match config {
+            Ok(c) => c,
+            Err(e) => {
+                u.info(e);
+                return;
+            }
+        };
+        if mode.get_untracked() == 1 {
+            u.restore_dav(config);
+        } else if !backup.with_untracked(|p| confirm.with_untracked(|c| p == c)) {
+            u.info("两次输入的备份密码不一致。");
+        } else {
+            match u.session.with(|s| s.configure_webdav(Some(config))) {
+                Ok(()) => {
+                    u.changed();
+                    u.upload_pending();
+                }
+                Err(e) => u.info(e),
+            }
+        }
+    };
+    view()
+        .gap(px(12.))
+        .child(
+            row()
+                .gap(px(6.))
+                .child(choice(u, "自动备份", 0, mode))
+                .child(choice(u, "恢复账户", 1, mode)),
+        )
+        .child(dynamic(move || {
+            if mode.get() == 0 {
+                note("TwinKey 会自动创建备份目录。首次备份现有账户，以后只上传新增账户。")
+            } else {
+                note("填写备份时的 WebDAV 地址和密码。TwinKey 会找到备份并合并账户，跳过重复项。")
+            }
+        }))
+        .child(field(
+            u,
+            "WebDAV 地址",
+            "https://dav.example.com/dav/",
+            directory,
+            false,
+        ))
+        .child(field(u, "WebDAV 用户名", "匿名访问可留空", username, false))
+        .child(field(
+            u,
+            "WebDAV 密码",
+            "服务器密码或应用密码",
+            password,
+            true,
+        ))
+        .child(field(u, "备份密码", "至少 10 个字符", backup, true))
+        .child(when(
+            move || mode.get() == 0,
+            move || field(u, "确认备份密码", "再次输入备份密码", confirm, true),
+        ))
+        .child(actions(u, move || {
+            let title = if mode.get() == 0 {
+                "启用自动备份"
+            } else {
+                "恢复到账户库"
+            };
+            view().child(primary(title, submit))
+        }))
+}

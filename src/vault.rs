@@ -1,10 +1,13 @@
 use crate::account::{Account, Result};
 use crate::external_backup;
-use crate::system_auth::{Binding, Challenge};
+use crate::system_auth::{self, Binding, Challenge};
+use crate::webdav;
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ring::{
     aead, pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -14,9 +17,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const MAGIC: &[u8; 8] = b"TWINKEY1";
-const WINDOWS_MAGIC: &[u8; 8] = b"TWINKEY2";
-const LIMIT: u64 = 8 * 1024 * 1024;
+const BACKUP_MAGIC: &[u8; 8] = b"TWINKEY1";
+const LOCAL_MAGIC: &[u8; 8] = b"TWINKEY3";
+const HELLO_BINDING: u8 = 1;
+const PASSWORD_BINDING: u8 = 2;
+pub(crate) const LIMIT: u64 = 8 * 1024 * 1024;
 const ITERATIONS: u32 = 600_000;
 pub const MAX_ACCOUNTS: usize = 2000;
 pub struct Key {
@@ -53,18 +58,18 @@ impl Key {
     fn cipher(&self) -> aead::LessSafeKey {
         aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &*self.bytes).unwrap())
     }
-    fn seal(&self, accounts: &[Account]) -> Result<Vec<u8>> {
+    pub(crate) fn seal(&self, accounts: &[Account]) -> Result<Vec<u8>> {
         let nonce = random::<12>()?;
         let mut data = Zeroizing::new(serde_json::to_vec(accounts).map_err(|_| "账户编码失败。")?);
         self.cipher()
             .seal_in_place_append_tag(
                 aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(MAGIC),
+                aead::Aad::from(BACKUP_MAGIC),
                 &mut *data,
             )
             .map_err(|_| "加密失败。")?;
         let mut out = Vec::new();
-        out.extend(MAGIC);
+        out.extend(BACKUP_MAGIC);
         out.extend(self.salt);
         out.extend(nonce);
         out.extend_from_slice(&data);
@@ -86,10 +91,6 @@ fn read_limited_file(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
-pub fn read_legacy(path: &Path, password: &str) -> Result<Vec<Account>> {
-    open_v1(&mut read_limited_file(path)?, password)
-}
-
 pub fn read_backup(path: &Path, password: &str) -> Result<Vec<Account>> {
     let mut bytes = read_limited_file(path)?;
     if bytes.starts_with(external_backup::GUARD_MAGIC) {
@@ -101,8 +102,8 @@ pub fn read_backup(path: &Path, password: &str) -> Result<Vec<Account>> {
             "这是旧版 Authenticator Pro 加密备份。请用 Stratum 恢复后重新导出为当前加密格式。"
                 .into(),
         )
-    } else if bytes.starts_with(MAGIC) {
-        open_v1(&mut bytes, password)
+    } else if bytes.starts_with(BACKUP_MAGIC) {
+        Key::from_header(&bytes, password)?.open(&mut bytes)
     } else {
         let json = bytes
             .strip_prefix(b"\xEF\xBB\xBF")
@@ -144,32 +145,44 @@ pub fn read_uri_list(path: &Path) -> Result<Vec<Account>> {
     Ok(accounts)
 }
 
-fn open_v1(bytes: &mut [u8], password: &str) -> Result<Vec<Account>> {
-    if bytes.len() < 52 || !bytes.starts_with(MAGIC) {
-        return Err("不是有效的 TwinKey v1 加密文件。".into());
+impl Key {
+    pub(crate) fn from_header(bytes: &[u8], password: &str) -> Result<Self> {
+        if bytes.len() < 52 || !bytes.starts_with(BACKUP_MAGIC) {
+            return Err("TwinKey 加密备份格式无效。".into());
+        }
+        Ok(Self::derive(password, bytes[8..24].try_into().unwrap()))
     }
-    let key = Key::derive(password, bytes[8..24].try_into().unwrap());
-    let nonce = aead::Nonce::assume_unique_for_key(bytes[24..36].try_into().unwrap());
-    let plain = key
-        .cipher()
-        .open_in_place(nonce, aead::Aad::from(MAGIC), &mut bytes[36..])
-        .map_err(|_| "密码不正确，或文件已损坏。".to_owned())?;
-    decode_accounts(plain)
+    pub(crate) fn open(&self, bytes: &mut [u8]) -> Result<Vec<Account>> {
+        if bytes.len() < 52 || !bytes.starts_with(BACKUP_MAGIC) || bytes[8..24] != self.salt {
+            return Err("备份格式或加密密钥不匹配。".into());
+        }
+        let nonce = aead::Nonce::assume_unique_for_key(bytes[24..36].try_into().unwrap());
+        let plain = self
+            .cipher()
+            .open_in_place(nonce, aead::Aad::from(BACKUP_MAGIC), &mut bytes[36..])
+            .map_err(|_| "密码不正确，或文件已损坏。".to_owned())?;
+        decode_accounts(plain)
+    }
 }
 
 fn decode_accounts(plain: &[u8]) -> Result<Vec<Account>> {
     let accounts: Vec<Account> = serde_json::from_slice(plain).map_err(|_| "账户文件结构无效。")?;
+    validate_accounts(&accounts)?;
+    Ok(accounts)
+}
+
+fn validate_accounts(accounts: &[Account]) -> Result<()> {
     if accounts.len() > MAX_ACCOUNTS {
         return Err("账户数量超过上限。".into());
     }
     let mut ids = HashSet::new();
-    for a in &accounts {
+    for a in accounts {
         a.validate()?;
         if !ids.insert(a.id) {
             return Err("账户文件含重复编号。".into());
         }
     }
-    Ok(accounts)
+    Ok(())
 }
 
 pub fn write(path: &Path, key: &Key, accounts: &[Account], new_only: bool) -> Result<()> {
@@ -183,28 +196,84 @@ pub fn write(path: &Path, key: &Key, accounts: &[Account], new_only: bool) -> Re
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalFile {
     New,
-    Legacy,
-    Windows(Option<Challenge>),
+    Hello(Challenge),
+    Password([u8; 16]),
+}
+
+pub(crate) fn argon2id_key(
+    password: &str,
+    salt: &[u8; 16],
+    memory_kib: u32,
+    lanes: u32,
+) -> Result<Zeroizing<[u8; 32]>> {
+    let params = Params::new(memory_kib, 3, lanes, Some(32)).expect("fixed vault parameters");
+    let mut memory = Zeroizing::new(vec![Block::new(); params.block_count()]);
+    let mut key = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into_with_memory(password.as_bytes(), salt, &mut *key, &mut *memory)
+        .map_err(|_| "无法从密码派生密钥。")?;
+    Ok(key)
+}
+
+// Every writable format requires a secret in addition to the user's DPAPI credentials.
+pub enum LocalKey {
+    Hello {
+        challenge: Challenge,
+        entropy: Zeroizing<[u8; 32]>,
+    },
+    Password {
+        salt: [u8; 16],
+        entropy: Zeroizing<[u8; 32]>,
+    },
+}
+
+impl LocalKey {
+    pub fn from_windows(binding: Binding) -> Option<Self> {
+        match binding {
+            Binding::WindowsUser => None,
+            Binding::Hello { challenge, entropy } => Some(Self::Hello { challenge, entropy }),
+        }
+    }
+
+    pub fn password(password: &str, salt: [u8; 16]) -> Result<Self> {
+        // The parameters are part of the TWINKEY3 format.
+        let entropy = argon2id_key(password, &salt, 65_536, 4)?;
+        Ok(Self::Password { salt, entropy })
+    }
+
+    fn entropy(&self) -> &[u8; 32] {
+        match self {
+            Self::Hello { entropy, .. } | Self::Password { entropy, .. } => entropy,
+        }
+    }
+
+    fn format(&self) -> LocalFile {
+        match self {
+            Self::Hello { challenge, .. } => LocalFile::Hello(*challenge),
+            Self::Password { salt, .. } => LocalFile::Password(*salt),
+        }
+    }
 }
 
 fn read_header(reader: &mut impl Read) -> Result<LocalFile> {
-    let invalid = "本地账户库格式无效或已损坏。";
+    let invalid = "本地账户库格式不受支持或文件已损坏。";
     let mut magic = [0u8; 8];
     reader.read_exact(&mut magic).map_err(|_| invalid)?;
-    if &magic == MAGIC {
-        return Ok(LocalFile::Legacy);
-    }
-    if &magic != WINDOWS_MAGIC {
+    if &magic != LOCAL_MAGIC {
         return Err(invalid.into());
     }
     let mut kind = [0];
     reader.read_exact(&mut kind).map_err(|_| invalid)?;
     match kind[0] {
-        0 => Ok(LocalFile::Windows(None)),
-        1 => {
+        HELLO_BINDING => {
             let mut challenge = Challenge::default();
             reader.read_exact(&mut challenge).map_err(|_| invalid)?;
-            Ok(LocalFile::Windows(Some(challenge)))
+            Ok(LocalFile::Hello(challenge))
+        }
+        PASSWORD_BINDING => {
+            let mut salt = [0; 16];
+            reader.read_exact(&mut salt).map_err(|_| invalid)?;
+            Ok(LocalFile::Password(salt))
         }
         _ => Err(invalid.into()),
     }
@@ -218,13 +287,18 @@ pub fn inspect(path: &Path) -> Result<LocalFile> {
     }
 }
 
-pub fn read_local(path: &Path, binding: &Binding) -> Result<Vec<Account>> {
+#[derive(Serialize, Deserialize)]
+struct LocalBackup<A, W> {
+    accounts: A,
+    webdav: W,
+}
+
+pub fn read_local(path: &Path, key: &LocalKey) -> Result<(Vec<Account>, Option<webdav::Backup>)> {
     let mut file = File::open(path).map_err(|_| "无法打开本地账户库。")?;
-    let protector = match read_header(&mut file)? {
-        LocalFile::Windows(None) => &Binding::WindowsUser,
-        LocalFile::Windows(Some(c)) if binding.challenge() == Some(c) => binding,
-        _ => return Err("账户库与本次 Windows 验证不匹配。".into()),
-    };
+    let format = read_header(&mut file)?;
+    if format != key.format() {
+        return Err("账户库与本次解锁凭据不匹配。".into());
+    }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1)
         .read_to_end(&mut bytes)
@@ -232,31 +306,47 @@ pub fn read_local(path: &Path, binding: &Binding) -> Result<Vec<Account>> {
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
         return Err("账户库大小无效。".into());
     }
-    decode_accounts(&protector.protect(&bytes, false)?)
+    let plain = system_auth::protect(&bytes, key.entropy(), false).map_err(|e| {
+        if matches!(format, LocalFile::Password(_)) {
+            "账户库密码不正确，或 Windows 身份与账户库不匹配，或文件已损坏。".to_owned()
+        } else {
+            e
+        }
+    })?;
+    let data: LocalBackup<Vec<Account>, Option<webdav::Backup>> =
+        serde_json::from_slice(&plain).map_err(|_| "账户库内容无效。")?;
+    validate_accounts(&data.accounts)?;
+    Ok((data.accounts, data.webdav))
 }
 
 pub fn write_local(
     path: &Path,
-    binding: &Binding,
+    key: &LocalKey,
     accounts: &[Account],
+    webdav: Option<&webdav::Backup>,
     new_only: bool,
 ) -> Result<()> {
     if accounts.len() > MAX_ACCOUNTS {
         return Err("单个账户库最多保存 2000 个账户。".into());
     }
-    let plain = Zeroizing::new(serde_json::to_vec(accounts).map_err(|_| "账户编码失败。")?);
+    let plain = Zeroizing::new(
+        serde_json::to_vec(&LocalBackup { accounts, webdav }).map_err(|_| "账户编码失败。")?,
+    );
     if plain.len() as u64 > LIMIT {
         return Err("账户库超过 8 MiB。".into());
     }
-    let sealed = binding.protect(&plain, true)?;
+    let sealed = system_auth::protect(&plain, key.entropy(), true)?;
     if sealed.len() as u64 > LIMIT {
         return Err("账户库超过 8 MiB。".into());
     }
-    let mut bytes = WINDOWS_MAGIC.to_vec();
-    bytes.push(u8::from(binding.challenge().is_some()));
-    if let Some(challenge) = binding.challenge() {
-        bytes.extend(challenge);
-    }
+    let mut bytes = match key {
+        LocalKey::Hello { challenge, .. } => {
+            [LOCAL_MAGIC.as_slice(), &[HELLO_BINDING], challenge].concat()
+        }
+        LocalKey::Password { salt, .. } => {
+            [LOCAL_MAGIC.as_slice(), &[PASSWORD_BINDING], salt].concat()
+        }
+    };
     bytes.extend_from_slice(&sealed);
     persist(path, &bytes, new_only)
 }
@@ -300,7 +390,7 @@ impl Location {
         lock.try_lock()
             .map_err(|_| "账户库已被占用。请使用已打开的 TwinKey 窗口。")?;
         Ok(Self {
-            file: dir.join("vault.twinkey"),
+            file: dir.join("vault-v3.twinkey"),
             _lock: lock,
         })
     }

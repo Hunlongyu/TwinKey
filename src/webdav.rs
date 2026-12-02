@@ -1,0 +1,362 @@
+use crate::{
+    account::{Account, Result},
+    vault::{self, Key},
+};
+use data_encoding::{BASE64, HEXLOWER};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use ureq::{
+    http::{HeaderValue, Request, Response, request::Builder},
+    tls::{RootCerts, TlsConfig, TlsProvider},
+};
+use url::Url;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+const KEY_FILE: &str = "twinkey-key.twinkey";
+const FOLDER: &str = "TwinKey";
+const DAV: &str = "DAV:";
+
+#[derive(Clone, Serialize, Deserialize, ZeroizeOnDrop)]
+pub struct Config {
+    pub directory: String,
+    username: String,
+    password: String,
+    backup_password: String,
+}
+
+impl Config {
+    pub fn new(
+        address: &str,
+        username: &str,
+        password: &str,
+        backup_password: &str,
+    ) -> Result<Self> {
+        let mut url = Url::parse(address.trim()).map_err(|_| "请输入完整的 WebDAV 服务地址。")?;
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(name)) => name == "localhost",
+            None => false,
+        };
+        if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(
+                "请使用 HTTPS 服务地址，凭据请填在单独的输入框中。本机服务也可使用 HTTP。".into(),
+            );
+        }
+        let has_folder = url.path().trim_end_matches('/').rsplit('/').next() == Some(FOLDER);
+        {
+            let mut segments = url.path_segments_mut().map_err(|_| "服务地址无效。")?;
+            segments.pop_if_empty();
+            if !has_folder {
+                segments.push(FOLDER);
+            }
+            segments.push("");
+        }
+        let username = username.trim();
+        if username.contains(':') || (username.is_empty() && !password.is_empty()) {
+            return Err("请填写有效的 WebDAV 用户名。".into());
+        }
+        if backup_password.chars().count() < 10 {
+            return Err("备份密码至少需要 10 个字符。".into());
+        }
+        Ok(Self {
+            directory: url.into(),
+            username: username.into(),
+            password: password.into(),
+            backup_password: backup_password.into(),
+        })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Batch {
+    pub id: [u8; 16],
+    pub accounts: Vec<u64>,
+}
+
+impl Batch {
+    pub fn new(accounts: Vec<u64>) -> Result<Self> {
+        Ok(Self {
+            id: vault::random()?,
+            accounts,
+        })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Backup {
+    pub config: Config,
+    pub pending: Vec<Batch>,
+}
+
+struct Remote<'a> {
+    config: &'a Config,
+    agent: ureq::Agent,
+}
+
+impl<'a> Remote<'a> {
+    fn new(config: &'a Config) -> Self {
+        let mut builder = ureq::Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .allow_non_standard_methods(true)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(30)));
+        // Plain HTTP is accepted only for loopback. Keep those credentials on this machine.
+        if config.directory.starts_with("http:") {
+            builder = builder.proxy(None);
+        }
+        let agent = builder.build().new_agent();
+        Self { config, agent }
+    }
+
+    fn request(&self, method: &str, filename: &str) -> Result<Builder> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{}{filename}", self.config.directory));
+        if !self.config.username.is_empty() {
+            let pair = Zeroizing::new(format!("{}:{}", self.config.username, self.config.password));
+            let mut auth = Zeroizing::new(String::from("Basic "));
+            BASE64.encode_append(pair.as_bytes(), &mut auth);
+            let mut value = HeaderValue::from_str(&auth).map_err(|_| "WebDAV 凭据无效。")?;
+            value.set_sensitive(true);
+            request = request.header("Authorization", value);
+        }
+        Ok(request)
+    }
+
+    fn send(&self, request: Builder, body: impl ureq::AsSendBody) -> Result<Response<ureq::Body>> {
+        self.agent
+            .run(request.body(body).map_err(|_| "WebDAV 请求地址无效。")?)
+            .map_err(|_| "无法连接 WebDAV，请检查网络、地址和服务器证书。".into())
+    }
+
+    fn get(&self, name: &str, limit: u64) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let mut response = self.send(self.request("GET", name)?, ())?;
+        match response.status().as_u16() {
+            200 => response
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()
+                .map(|data| Some(Zeroizing::new(data)))
+                .map_err(|_| "备份文件过大或下载中断。".into()),
+            404 => Ok(None),
+            status => Err(status_error(status)),
+        }
+    }
+
+    // A partial PUT never appears in a restore. MOVE with Overwrite: F also arbitrates
+    // concurrent initialization on servers that ignore conditional headers on PUT.
+    fn create(&self, name: &str, bytes: &[u8]) -> Result<bool> {
+        let staging = format!("twinkey-{}.part", HEXLOWER.encode(&vault::random::<16>()?));
+        let req = self
+            .request("PUT", &staging)?
+            .header("If-None-Match", "*")
+            .header("Content-Type", "application/octet-stream");
+        let result = match self.send(req, bytes).map(|res| res.status().as_u16()) {
+            Ok(200 | 201 | 204) => {
+                let publish = self
+                    .request("MOVE", &staging)?
+                    .header("Destination", format!("{}{name}", self.config.directory))
+                    .header("Overwrite", "F");
+                self.send(publish, ())
+                    .and_then(|response| match response.status().as_u16() {
+                        201 | 204 => Ok(true),
+                        412 => Ok(false),
+                        status => Err(status_error(status)),
+                    })
+            }
+            // This staging name belongs to another upload.
+            Ok(412) => return Err("临时备份文件重名，请重试。".into()),
+            Ok(status) => Err(status_error(status)),
+            Err(e) => Err(e),
+        };
+        if !matches!(result, Ok(true)) {
+            let _ = self.send(self.request("DELETE", &staging)?, ());
+        }
+        result
+    }
+
+    fn list(&self, create_directory: bool) -> Result<BTreeSet<String>> {
+        let propfind = || {
+            let req = self
+                .request("PROPFIND", "")?
+                .header("Depth", "1")
+                .header("Content-Type", "application/xml; charset=utf-8");
+            self.send(
+                req,
+                r#"<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#,
+            )
+        };
+        let mut response = propfind()?;
+        if create_directory && response.status() == 404 {
+            let created = self.send(self.request("MKCOL", "")?, ())?;
+            // Another client may have created it since PROPFIND. Verify by listing again.
+            match created.status().as_u16() {
+                201 | 405 => response = propfind()?,
+                status => return Err(status_error(status)),
+            }
+        }
+        if response.status() != 207 {
+            return Err(status_error(response.status().as_u16()));
+        }
+        let xml = response
+            .body_mut()
+            .with_config()
+            .limit(vault::LIMIT)
+            .read_to_string()
+            .map_err(|_| "无法读取完整的 WebDAV 目录。")?;
+        list_backup_files(&self.config.directory, &xml)
+    }
+
+    fn key(&self, create: bool) -> Result<Key> {
+        let mut header = self.get(KEY_FILE, 1024)?;
+        if header.is_none() && create {
+            // Never initialize over orphaned batches. Another client may initialize concurrently.
+            if self.list(true)?.is_empty() {
+                let key = Key::create(&self.config.backup_password)?;
+                if self.create(KEY_FILE, &key.seal(&[])?)? {
+                    return Ok(key);
+                }
+            }
+            header = self.get(KEY_FILE, 1024)?;
+        }
+        let mut header = header.ok_or("在此 WebDAV 地址下找不到 TwinKey 备份，请核对服务地址。")?;
+        let key = Key::from_header(&header, &self.config.backup_password)?;
+        if !key.open(&mut header)?.is_empty() {
+            return Err("WebDAV 备份标识文件无效。".into());
+        }
+        Ok(key)
+    }
+
+    fn read_batch(&self, name: &str, key: &Key) -> Result<Vec<Account>> {
+        let mut bytes = self
+            .get(name, vault::LIMIT)?
+            .ok_or("备份文件已移除，请检查远端目录后重试。")?;
+        key.open(&mut bytes)
+    }
+}
+
+fn status_error(status: u16) -> String {
+    match status {
+        401 | 403 => "WebDAV 拒绝访问，请检查用户名、密码和目录权限。".into(),
+        404 | 409 => "无法访问 TwinKey 备份目录，请核对 WebDAV 服务地址和目录权限。".into(),
+        507 => "WebDAV 空间不足。".into(),
+        _ => format!("WebDAV 请求失败（HTTP {status}），请检查目录地址及服务器设置。"),
+    }
+}
+
+fn list_backup_files(directory: &str, xml: &str) -> Result<BTreeSet<String>> {
+    let invalid = "WebDAV 返回的目录列表无效。";
+    let base = Url::parse(directory).map_err(|_| invalid)?;
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: 250_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| invalid)?;
+    let root = doc.root_element();
+    if !root.has_tag_name((DAV, "multistatus")) {
+        return Err(invalid.into());
+    }
+    let mut names = BTreeSet::new();
+    for response in root
+        .children()
+        .filter(|n| n.has_tag_name((DAV, "response")))
+    {
+        let href = response
+            .children()
+            .find(|n| n.has_tag_name((DAV, "href")))
+            .and_then(|n| n.text())
+            .ok_or(invalid)?;
+        let url = base.join(href.trim()).map_err(|_| invalid)?;
+        // Issue requests only for validated filenames directly under the configured collection.
+        let Some(name) = url.as_str().strip_prefix(base.as_str()) else {
+            continue;
+        };
+        if let Some(status) = response
+            .children()
+            .find(|n| n.has_tag_name((DAV, "status")))
+        {
+            let code = status
+                .text()
+                .and_then(|s| s.split_whitespace().nth(1))
+                .and_then(|s| s.parse::<u16>().ok())
+                .ok_or(invalid)?;
+            if !(200..300).contains(&code) {
+                return Err(status_error(code));
+            }
+        }
+        let batch = name
+            .strip_prefix("twinkey-")
+            .and_then(|s| s.strip_suffix(".twinkey"))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        if name == KEY_FILE || batch {
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+pub fn upload(config: &Config, id: [u8; 16], accounts: &[Account]) -> Result<()> {
+    let remote = Remote::new(config);
+    let key = remote.key(true)?;
+    if !accounts.is_empty() {
+        let name = format!("twinkey-{}.twinkey", HEXLOWER.encode(&id));
+        if !remote.create(&name, &key.seal(accounts)?)? {
+            let saved = remote.read_batch(&name, &key)?;
+            if !accounts
+                .iter()
+                .all(|a| saved.iter().any(|b| a.same_token(b)))
+            {
+                return Err("远端已有同名备份且内容不同。".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn restore(config: &Config, cancelled: &AtomicBool) -> Result<Vec<Account>> {
+    let remote = Remote::new(config);
+    let key = remote.key(false)?;
+    let mut files = remote.list(false)?;
+    if !files.remove(KEY_FILE) {
+        return Err("WebDAV 目录列表不完整，请检查目录地址及读取权限。".into());
+    }
+    let mut accounts = Vec::<Account>::new();
+    for name in files {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("账户库已锁定，恢复已取消。".into());
+        }
+        for a in remote.read_batch(&name, &key)? {
+            if !accounts.iter().any(|b| a.same_token(b)) {
+                if accounts.len() == vault::MAX_ACCOUNTS {
+                    return Err("远端备份的账户数量超过本地上限。".into());
+                }
+                accounts.push(a);
+            }
+        }
+    }
+    Ok(accounts)
+}
+
+#[cfg(test)]
+mod tests;

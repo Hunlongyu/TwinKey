@@ -36,48 +36,40 @@ pub enum Binding {
     },
 }
 
-impl Binding {
-    pub fn challenge(&self) -> Option<Challenge> {
-        match self {
-            Self::WindowsUser => None,
-            Self::Hello { challenge, .. } => Some(*challenge),
-        }
-    }
-    pub fn protect(&self, bytes: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
-        let entropy = match self {
-            Self::WindowsUser => None,
-            Self::Hello { entropy, .. } => Some(blob(entropy.as_ref())),
+pub(crate) fn protect(
+    bytes: &[u8],
+    entropy: &[u8; 32],
+    encrypt: bool,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let entropy = blob(entropy);
+    let input = blob(bytes);
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // DPAPI reads these slices synchronously and owns the returned LocalAlloc buffer.
+    unsafe {
+        let flags = CRYPTPROTECT_UI_FORBIDDEN;
+        let entropy = Some(std::ptr::from_ref(&entropy));
+        let result = if encrypt {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                entropy,
+                None,
+                None,
+                flags,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(&input, None, entropy, None, None, flags, &mut output)
         };
-        let input = blob(bytes);
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // DPAPI reads these slices synchronously and owns the returned LocalAlloc buffer.
-        unsafe {
-            let flags = CRYPTPROTECT_UI_FORBIDDEN;
-            let entropy = entropy.as_ref().map(std::ptr::from_ref);
-            let result = if encrypt {
-                CryptProtectData(
-                    &input,
-                    PCWSTR::null(),
-                    entropy,
-                    None,
-                    None,
-                    flags,
-                    &mut output,
-                )
-            } else {
-                CryptUnprotectData(&input, None, entropy, None, None, flags, &mut output)
-            };
-            result
-                .map_err(|_| "Windows 无法保护或打开此账户库，请确认当前登录身份和文件完整性。")?;
-            if output.pbData.is_null() {
-                return Err("Windows 返回了空数据。".into());
-            }
-            let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-            let owned = Zeroizing::new(slice.to_vec());
-            slice.zeroize();
-            LocalFree(Some(HLOCAL(output.pbData.cast())));
-            Ok(owned)
+        result.map_err(|_| "Windows 无法保护或打开此账户库，请确认当前登录身份和文件完整性。")?;
+        if output.pbData.is_null() {
+            return Err("Windows 返回了空数据。".into());
         }
+        let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let owned = Zeroizing::new(slice.to_vec());
+        slice.zeroize();
+        LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(owned)
     }
 }
 
@@ -164,7 +156,7 @@ fn check_status(status: Status) -> Result<()> {
 }
 
 // Run on a dedicated MTA worker so the NSH window keeps processing messages during the prompt.
-pub fn authenticate(saved: Option<Challenge>) -> Result<Binding> {
+pub fn authenticate(source: vault::LocalFile) -> Result<Binding> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(system_error)?;
     struct Apartment;
     impl Drop for Apartment {
@@ -173,8 +165,12 @@ pub fn authenticate(saved: Option<Challenge>) -> Result<Binding> {
         }
     }
     let _apartment = Apartment;
-    // A pinned vault always requires its original signing key. Without key support,
-    // DPAPI-only vaults require fresh consent from the Windows Security dialog.
+    let saved = match source {
+        vault::LocalFile::Password(_) => return verify_for_window(),
+        vault::LocalFile::Hello(challenge) => Some(challenge),
+        vault::LocalFile::New => None,
+    };
+    // Existing Hello vaults require their original signing key.
     if saved.is_none()
         && !Manager::IsSupportedAsync()
             .and_then(|op| op.join())

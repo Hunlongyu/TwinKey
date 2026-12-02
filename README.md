@@ -11,19 +11,19 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 ## 下载与首次使用
 
+**从 v0.1.x 升级时，请先用旧程序导出加密备份。** 在旧版进入「账户库 → 导出加密备份」，保存文件和备份密码；再运行 v0.2.0，在首次解锁后选择「从备份恢复」。新版会创建独立的账户库，请在恢复后核对账号和验证码。
+
 1. 下载 `TwinKey-windows-x64.zip`，解压后运行 `twinkey.exe`。如需校验，在下载目录运行 `Get-FileHash .\TwinKey-windows-x64.zip -Algorithm SHA256`，与同一版本的 `SHA256SUMS.txt` 对照。[发布页](https://github.com/Hunlongyu/TwinKey/releases/latest)
-2. 在 Windows 安全中心完成身份验证。Windows Hello 可使用 PIN、指纹或面容。如果当前会话无法使用 Hello，未绑定 Hello 的库会使用系统账户验证弹窗，自动填入当前 Windows 登录账户。弹窗显示“密码”时，输入该账户的密码。
+2. 在 Windows 安全中心完成身份验证。支持 Windows Hello 签名时可用 PIN、指纹或面容解锁。如果设备无法绑定 Hello 凭据，TwinKey 会在 Windows 验证后要求设置独立的账户库密码（至少 15 个字符），以后每次解锁都要输入。请把这个密码保存在密码管理器中。
 3. 在首页点「添加账户」，填写服务名称、账户名和服务提供的 Base32 密钥。若服务提供二维码，在「二维码 / 链接」中打开 PNG 或 JPEG 图片，或复制截图后按 `Ctrl+V`。也可以粘贴标准的 `otpauth://totp/` 链接。核对预览后点「添加此账户」。
 
-已有备份可在首次解锁后选「从备份恢复」。使用旧版主密码库的用户，首次迁移时还需输入原主密码。
+已有备份也可以在「账户库 → 恢复加密备份」中导入。
 
 ## 软件更新
 
-从 v0.1.1 起，每次启动后首次解锁时，TwinKey 会在后台检查 GitHub 上的最新正式版。发现新版时，首页会显示「查看更新」。也可以在「账户库 → 软件更新」手动检查。
+每次启动后首次解锁时，TwinKey 会在后台检查 GitHub 上的最新正式版。发现新版时，首页会显示「查看更新」。也可以在「账户库 → 软件更新」手动检查。
 
 点击「下载并安装」后，应用会核对更新包的字节数和 SHA-256，再替换便携程序和随附的第三方许可文件。可以点击「立即重启」，也可以在下次打开 TwinKey 时使用新版。离线时仍可正常取码。
-
-**v0.1.0 用户需要手动升级一次。** 关闭旧版，下载并解压新版便携包即可继续使用本机账户库。[下载最新便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip)
 
 ## 日常使用
 
@@ -40,9 +40,15 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 **换机前**，在「账户库 → 导出加密备份」设置独立的备份密码，保存 `.twinkey` 文件。在新设备上选择「从备份恢复」或「账户库 → 恢复加密备份」，使用导出时设置的密码恢复。账户会与现有库合并，密钥和 TOTP 参数相同的条目自动跳过。
 
+**WebDAV 自动备份**可在「账户库 → WebDAV 自动备份」启用。填写服务商提供的 WebDAV 地址、登录凭据和独立的备份密码。TwinKey 会在该地址下自动创建并使用 `TwinKey/` 目录。例如，填写 `https://dav.example.com/dav/`，备份就保存在 `/dav/TwinKey/`。远程服务使用 HTTPS，本机回环地址也支持 HTTP。请保存好备份密码，换机恢复时需要再次输入。
+
+首次启用会备份现有账户。此后，每次成功新增账户会在后台上传一份加密增量，批量导入的新账户合为一份。编辑名称、复制验证码和删除账户均不会触发上传，已上传的历史账户可通过恢复找回。断网时仍可在本地添加账户，应用会在下次解锁或新增账户时续传，也可在设置中点击「重试待传备份」。
+
+**从 WebDAV 恢复**时，在新设备打开同一设置页，选择「恢复账户」，填写相同的 WebDAV 地址、服务器凭据和备份密码。TwinKey 会自动找到备份目录，下载并验证全部增量，再合并到账户库、跳过重复账户。已启用备份的设备可直接点击「从 WebDAV 恢复」。请一并保留远端目录中的 `twinkey-key.twinkey` 和各个增量文件。
+
 | 来源 | 支持的导入格式 |
 | --- | --- |
-| TwinKey | 使用备份密码加密的 `.twinkey` 文件。旧版备份使用原主密码。 |
+| TwinKey | 使用备份密码加密的 `.twinkey` 导出文件。 |
 | 2FAGuard | v1 `.2fabackup` 加密备份，导入服务名称、账户名和标准 TOTP 参数。 |
 | Stratum | `.stratum` 或相同格式的 `.authpro` 加密备份，使用 Argon2id 和 AES-GCM。 |
 | 2FAS Auth | v4 `.2fas` 备份。对无密码备份，将密码栏留空即可。 |
@@ -52,9 +58,13 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 ## 账户库存储与隐私
 
-本机账户库位于 `%LOCALAPPDATA%\TwinKey\vault.twinkey`，密钥、账户名、收藏和复制次数均由当前 Windows 用户的 DPAPI 保护。绑定 Windows Hello 后，程序还需要原 Hello 凭据签名才能解密。如果凭据因系统重置等原因丢失，可在新库中恢复先前导出的加密备份。本地库采用原子替换写入，同一时间由一个应用实例持有。[Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+本机账户库位于 `%LOCALAPPDATA%\TwinKey\vault-v3.twinkey`。账户名、TOTP 密钥及备份设置使用当前用户的 Windows DPAPI 加密。已绑定 Windows Hello 的库额外要求原 Hello 凭据签名。使用账户库密码时，TwinKey 用 Argon2id（64 MiB、3 轮、4 路、每库随机盐）派生 DPAPI 解密所需的额外密钥。密码和派生密钥都不写入账户库。[Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
-服务图标按需从 Iconify 下载。TwinKey 在本机匹配公开品牌目录，请求只包含目录名或匹配到的图标 ID，图标服务可据此得知所请求的品牌。账户名和密钥保存在本机，验证码也在本机计算。图标缓存位于 `%LOCALAPPDATA%\TwinKey\icons`。离线且没有缓存时，列表显示服务首字，取码仍可使用。[Iconify API](https://github.com/iconify/api)
+先前的 `vault.twinkey` 独立保存在同一目录，仍使用原有加密方式。确认账号已恢复、验证码可用并留有加密备份后，可以自行删除旧库。备份密码也请妥善保管，忘记账户库密码或重置 Windows 凭据时可用备份恢复。
+
+启用 WebDAV 后，登录凭据和独立备份密码随本机账户库加密保存。远端只接收用备份密码加密的账户数据，文件名使用随机编号。验证码始终在本机计算。
+
+服务图标按需从 Iconify 下载。TwinKey 在本机匹配公开品牌目录，请求只包含目录名或匹配到的图标 ID，图标服务可据此得知所请求的品牌。图标缓存位于 `%LOCALAPPDATA%\TwinKey\icons`。离线且没有缓存时，列表显示服务首字，取码仍可使用。[Iconify API](https://github.com/iconify/api)
 
 品牌图标来自 SVG Logos、Simple Icons 和 Arcticons，各自适用相应许可证和商标规则。Arcticons 由 Donnnno 和社区贡献者提供，采用 CC BY-SA 4.0。[SVG Logos](https://github.com/gilbarbara/logos) · [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md) · [Arcticons](https://github.com/Arcticons-Team/Arcticons)
 

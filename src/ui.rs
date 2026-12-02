@@ -16,16 +16,22 @@ use nsh_core::element::{
 use nsh_core::prelude::*;
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
+mod dav;
 
 #[derive(Clone, PartialEq)]
 enum Page {
     Home,
     Vault,
-    Migrate,
+    VaultPassword,
     Export,
+    WebDav,
     Unlock,
     Add,
     Edit(u64),
@@ -60,6 +66,9 @@ struct Ui {
     verifying: Signal<bool>,
     auth_message: Signal<String>,
     update: Signal<UpdateStatus>,
+    dav_task: Signal<dav::Task>,
+    dav_message: Signal<String>,
+    dav_cancelled: Stored<Arc<AtomicBool>>,
 }
 
 impl Ui {
@@ -75,11 +84,7 @@ impl Ui {
             .name("windows-auth".into())
             .spawn(move || {
                 let result = vault::inspect(&path).and_then(|source| {
-                    let challenge = match source {
-                        LocalFile::Windows(c) => c,
-                        _ => None,
-                    };
-                    system_auth::authenticate(challenge).map(|binding| (source, binding))
+                    system_auth::authenticate(source).map(|binding| (source, binding))
                 });
                 let _ = tx.send(result);
             });
@@ -109,8 +114,12 @@ impl Ui {
             .and_then(|(source, binding)| self.session.with(|s| s.finish_unlock(source, binding)))
         {
             Ok(()) => {
-                let migrate = self.session.with(|s| matches!(s.mode, Mode::Migrate(_)));
-                self.go(if migrate { Page::Migrate } else { Page::Home });
+                if self.session.with(|s| matches!(s.mode, Mode::Open(_))) {
+                    self.go(Page::Home);
+                    self.upload_pending();
+                } else {
+                    self.go(Page::VaultPassword);
+                }
             }
             Err(error) => self.auth_message.set(error),
         }
@@ -124,6 +133,11 @@ impl Ui {
         true
     }
     fn lock(self) {
+        self.dav_cancelled.with(|flag| {
+            flag.store(true, Ordering::Relaxed);
+            *flag = Arc::default();
+        });
+        self.dav_message.set(String::new());
         self.session.with(|s| s.lock());
         self.search.set(String::new());
         self.notice.set(String::new());
@@ -134,7 +148,7 @@ impl Ui {
         if self.touch()
             && self.session.with(|s| match page {
                 Page::Unlock => matches!(s.mode, Mode::Locked),
-                Page::Migrate => matches!(s.mode, Mode::Migrate(_)),
+                Page::VaultPassword => matches!(s.mode, Mode::Password(_)),
                 _ => matches!(s.mode, Mode::Open(_)),
             })
         {
@@ -278,6 +292,9 @@ pub fn root() -> AnyElement {
         verifying: signal(false),
         auth_message: signal(String::new()),
         update: signal(UpdateStatus::Unchecked),
+        dav_task: signal(dav::Task::Idle),
+        dav_message: signal(String::new()),
+        dav_cancelled: stored(Arc::default()),
     };
     set_timeout(Duration::from_millis(120), move || u.begin_unlock());
     // Visible tiles retry after the network returns, even if the list has not changed.
@@ -300,7 +317,7 @@ pub fn root() -> AnyElement {
         }
     });
     on_key("ctrl+l", move |_| {
-        if u.session.with(|s| matches!(s.mode, Mode::Open(_))) {
+        if u.session.with(|s| !matches!(s.mode, Mode::Locked)) {
             u.lock()
         }
     });
@@ -312,8 +329,9 @@ pub fn root() -> AnyElement {
             untracked(|| match page {
                 Page::Home => home(u),
                 Page::Vault => vault_page(u),
-                Page::Migrate => migrate_page(u),
+                Page::VaultPassword => vault_password_page(u),
                 Page::Export => export_page(u),
+                Page::WebDav => dav::page(u),
                 Page::Unlock => auth(u),
                 Page::Add => editor(u, None),
                 Page::Edit(id) => editor(u, Some(id)),
@@ -401,7 +419,15 @@ fn footer(u: Ui) -> View {
 }
 
 fn home(u: Ui) -> AnyElement {
-    if u.session.with(|s| s.accounts.is_empty()) {
+    let empty = computed(move || {
+        u.revision.get();
+        u.session.with(|s| s.accounts.is_empty())
+    });
+    dynamic(move || home_content(u, empty.get())).into_element()
+}
+
+fn home_content(u: Ui, empty: bool) -> AnyElement {
+    if empty {
         return view()
             .flex_1()
             .child(
@@ -658,11 +684,11 @@ fn sheet(u: Ui, title: &'static str, back: Page, body: View) -> AnyElement {
         .into_element()
 }
 
-fn field(
+fn field<T: AsRef<str> + From<String> + 'static>(
     u: Ui,
     title: &'static str,
     hint: &'static str,
-    value: Signal<String>,
+    value: Signal<T>,
     masked: bool,
 ) -> View {
     view()
@@ -687,10 +713,10 @@ fn field(
                 .masked(masked)
                 .auto_correct(false)
                 .max_length(4096)
-                .value(move || value.get())
+                .value(move || value.with(|v| v.as_ref().to_owned()))
                 .on_change(move |v: &str| {
                     if u.touch() {
-                        value.set(v.to_owned())
+                        value.set(T::from(v.to_owned()))
                     }
                 }),
         )
@@ -720,32 +746,63 @@ fn auth(u: Ui) -> AnyElement {
         .into_element()
 }
 
-fn migrate_page(u: Ui) -> AnyElement {
-    let password = signal(String::new());
+fn vault_password_page(u: Ui) -> AnyElement {
+    let setup = u.session.with(|s| matches!(s.mode, Mode::Password(None)));
+    let (title, help, action) = if setup {
+        (
+            "设置账户库密码",
+            "每次解锁都需要这个独立密码。请保存好，忘记后需要从加密备份恢复。",
+            "保存并解锁",
+        )
+    } else {
+        (
+            "解锁账户库",
+            "Windows 身份已验证，请输入账户库密码。",
+            "解锁",
+        )
+    };
+    let password = signal(zeroize::Zeroizing::new(String::new()));
+    let confirm = signal(zeroize::Zeroizing::new(String::new()));
     let submit = move || {
-        if !u.touch() {
+        if !u.touch() || u.page.get_untracked() != Page::VaultPassword {
             return;
         }
-        let result = password.with_untracked(|p| u.session.with(|s| s.migrate(p)));
-        if result.is_ok() {
-            password.set(String::new());
+        let result = password.with_untracked(|p| {
+            u.session.with(|s| {
+                confirm.with_untracked(|c| s.unlock_password(p, setup.then_some(c.as_str())))
+            })
+        });
+        match result {
+            Ok(()) => {
+                u.changed();
+                u.go(Page::Home);
+                u.upload_pending();
+            }
+            Err(e) => u.info(e),
         }
-        u.commit(result, Page::Home);
     };
     on_key("enter", move |_| submit());
+    let mut form = view()
+        .px(px(28.))
+        .pt(px(54.))
+        .gap(px(18.))
+        .child(label(title, 26., INK, FontWeight::BOLD))
+        .child(note(help))
+        .child(field(
+            u,
+            "账户库密码",
+            if setup { "至少 15 个字符" } else { "" },
+            password,
+            true,
+        ));
+    if setup {
+        form = form.child(field(u, "确认账户库密码", "", confirm, true));
+    }
     scroll()
         .flex_1()
         .child(
-            view()
-                .px(px(28.))
-                .pt(px(54.))
-                .gap(px(18.))
-                .child(label("迁移旧账户库", 26., INK, FontWeight::BOLD))
-                .child(note(
-                    "输入原主密码完成迁移。以后使用当前 Windows 账户解锁。",
-                ))
-                .child(field(u, "原主密码", "", password, true))
-                .child(primary("迁移并解锁", submit)),
+            form.child(primary(action, submit))
+                .child(secondary("取消", move || u.lock())),
         )
         .into_element()
 }
@@ -828,6 +885,7 @@ fn import_uri_list(u: Ui) {
             u.changed();
             u.go(Page::Home);
             u.info(format!("已导入 {n} 个新账户"));
+            u.upload_pending();
         }
         Err(e) => u.info(e),
     }
@@ -910,6 +968,12 @@ fn vault_page(u: Ui) -> AnyElement {
         .gap(px(12.))
         .child(label("备份与恢复", 19., INK, FontWeight::SEMIBOLD))
         .child(setting_row(
+            "WebDAV 自动备份",
+            "新增账户时备份，也可从远端恢复。",
+            "restore",
+            move || u.go(Page::WebDav),
+        ))
+        .child(setting_row(
             "导出加密备份",
             "使用独立备份密码，可在其他设备恢复。",
             "file",
@@ -966,6 +1030,9 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
                     u.changed();
                     u.go(Page::Home);
                     u.info(format!("已恢复 {n} 个账户"));
+                    if n > 0 {
+                        u.upload_pending();
+                    }
                 }
                 Err(e) => u.info(e),
             }
@@ -1007,6 +1074,7 @@ fn add_account(u: Ui, account: Account) {
     });
     if result.is_ok() {
         u.search.set(String::new());
+        u.upload_pending();
     }
     u.commit(result, Page::Home);
 }
