@@ -53,10 +53,10 @@ try {
             [Environment]::SetEnvironmentVariable($entry.Key,$entry.Value,'Process')
         }
         cargo build --locked --release --target $triple
-        $unsigned = "build/$architecture-unsigned.apk"
+        $unsignedApk = "build/$architecture-unsigned.apk"
         $aligned = "build/$architecture-aligned.apk"
-        Copy-Item build/base.apk $unsigned
-        $zip = [IO.Compression.ZipFile]::Open((Resolve-Path $unsigned), 'Update')
+        Copy-Item build/base.apk $unsignedApk
+        $zip = [IO.Compression.ZipFile]::Open((Resolve-Path $unsignedApk), 'Update')
         try {
             $files = [ordered]@{
                 'classes.dex' = $dex
@@ -68,7 +68,7 @@ try {
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path $files[$name]).Path,$name,'Optimal')
             }
         } finally { $zip.Dispose() }
-        & "$bt/zipalign.exe" -f -P 16 4 $unsigned $aligned
+        & "$bt/zipalign.exe" -f -P 16 4 $unsignedApk $aligned
     }
     if (!$Unsigned) { & ./sign.ps1 -Keystore $key -KeyAlias $KeyAlias -BuildTools $bt -Abi $Abi }
 } finally { Pop-Location }

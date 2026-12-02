@@ -2,7 +2,7 @@
 
 TwinKey 是适用于 Windows、macOS、Linux 和 Android 的双因素验证器。在本机保存账户密钥、离线生成 TOTP 验证码。各平台共用验证码算法、自定义图标和加密备份格式。
 
-[Android 下载与架构选择](#android-安装与迁移) · [下载 Windows x64 便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip) · [所有版本](https://github.com/Hunlongyu/TwinKey/releases) · [功能与待办](TODO.md)
+[Android 下载与架构选择](#android-安装与迁移) · [macOS 和 Linux 安装](#macos-和-linux-安装) · [下载 Windows x64 便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip) · [所有版本](https://github.com/Hunlongyu/TwinKey/releases) · [功能与待办](TODO.md)
 
 <p>
   <img src="docs/setup.png" width="250" alt="首次打开的空账户库，可以添加账户或从备份恢复">
@@ -76,7 +76,7 @@ Windows 和 Android 均按等宽数字显示验证码。当前搜索结果中的
 
 ## 账户库存储与隐私
 
-本机账户库位于 `%LOCALAPPDATA%\TwinKey\vault-v3.twinkey`。账户名、TOTP 密钥及备份设置使用当前用户的 Windows DPAPI 加密。已绑定 Windows Hello 的库额外要求原 Hello 凭据签名。使用账户库密码时，TwinKey 用 Argon2id（64 MiB、3 轮、4 路、每库随机盐）派生 DPAPI 解密所需的额外密钥。密码和派生密钥都不写入账户库。[Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+Windows 本机账户库位于 `%LOCALAPPDATA%\TwinKey\vault-v3.twinkey`。账户名、TOTP 密钥及备份设置使用当前用户的 Windows DPAPI 加密。已绑定 Windows Hello 的库额外要求原 Hello 凭据签名。使用账户库密码时，TwinKey 用 Argon2id（64 MiB、3 轮、4 路、每库随机盐）派生 DPAPI 解密所需的额外密钥。密码和派生密钥都不写入账户库。[Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
 先前的 `vault.twinkey` 独立保存在同一目录，仍使用原有加密方式。确认账号已恢复、验证码可用并留有加密备份后，可以自行删除旧库。备份密码也请妥善保管，忘记账户库密码或重置 Windows 凭据时可用备份恢复。
 
