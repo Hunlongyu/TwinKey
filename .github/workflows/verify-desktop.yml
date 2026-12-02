@@ -1,0 +1,7 @@
+name: One-time native desktop verification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/native-desktop.yml

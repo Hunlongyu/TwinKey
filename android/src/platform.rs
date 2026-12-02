@@ -165,3 +165,28 @@ pub fn write_document(uri: &str, ciphertext: &[u8]) -> Result<()> {
         Ok(())
     })
 }
+
+// The system verifier needs the application's class loader, including on HTTP worker threads.
+pub fn init_tls() -> Result<()> {
+    nsh::with_env(|env| {
+        let mut frame = unsafe { jni_verifier::EnvUnowned::from_raw(env.get_raw().cast()) };
+        Ok(matches!(
+            frame
+                .with_env(|env| {
+                    let ctx = unsafe {
+                        jni_verifier::objects::JObject::from_raw(
+                            env,
+                            ndk_context::android_context().context().cast(),
+                        )
+                    };
+                    rustls_platform_verifier::android::init_with_env(env, ctx)
+                })
+                .into_outcome(),
+            jni_verifier::Outcome::Ok(())
+        ))
+    })
+    .ok()
+    .filter(|ok| *ok)
+    .map(|_| ())
+    .ok_or_else(|| "无法初始化 Android 系统证书验证。".into())
+}

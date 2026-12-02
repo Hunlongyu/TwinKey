@@ -1,5 +1,6 @@
 use crate::platform;
 use ring::{aead, hmac};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::Read,
@@ -8,6 +9,7 @@ use std::{
 use twinkey_core::{
     account::{self, Account, Result},
     vault::{self, LIMIT, MAX_ACCOUNTS},
+    webdav::{Backup, Config},
 };
 use zeroize::Zeroizing;
 
@@ -15,7 +17,14 @@ const MAGIC: &[u8; 8] = b"TKANDR01";
 const HEADER: usize = 8 + 16 + 60;
 const NONCE: usize = 12;
 
+#[derive(Serialize, Deserialize)]
+struct Contents<A, B> {
+    accounts: A,
+    webdav: B,
+}
+
 pub struct Vault {
+    pub webdav: Option<Backup>,
     pub accounts: Vec<Account>,
     path: PathBuf,
     header: [u8; HEADER],
@@ -36,9 +45,7 @@ impl Vault {
         let mut header = [0; HEADER];
         let mut body = Zeroizing::new(Vec::new());
         let device = if create {
-            if password.trim().chars().count() < 15 {
-                return Err("账户库密码至少需要 15 个字符。".into());
-            }
+            vault::validate_local_password(password)?;
             if path.try_exists().map_err(|_| "无法检查账户库。")? {
                 return Err("账户库已存在，请重新解锁。".into());
             }
@@ -78,13 +85,14 @@ impl Vault {
         key.copy_from_slice(mac.as_ref());
         let mut store = Self {
             accounts: Vec::new(),
+            webdav: None,
             path: path.into(),
             header,
             key,
             _lock: lock,
         };
         if create {
-            store.save(&[], true)?;
+            store.save(&[], None, true)?;
         } else {
             let (nonce, ciphertext) = body.split_at_mut(NONCE);
             let plain = store
@@ -95,7 +103,15 @@ impl Vault {
                     ciphertext,
                 )
                 .map_err(|_| "密码不正确，或账户库已损坏。")?;
-            store.accounts = serde_json::from_slice(plain).map_err(|_| "账户库内容无效。")?;
+            // Android 0.2.1 wrote the account array directly into the same encrypted envelope.
+            if plain.starts_with(b"[") {
+                store.accounts = serde_json::from_slice(plain).map_err(|_| "账户库内容无效。")?;
+            } else {
+                let contents: Contents<Vec<Account>, Option<Backup>> =
+                    serde_json::from_slice(plain).map_err(|_| "账户库内容无效。")?;
+                store.accounts = contents.accounts;
+                store.webdav = contents.webdav;
+            }
             vault::validate_accounts(&store.accounts)?;
             account::sort_accounts(&mut store.accounts);
         }
@@ -108,9 +124,41 @@ impl Vault {
         )
     }
 
-    fn save(&self, accounts: &[Account], create: bool) -> Result<()> {
+    // The Android picker can background and lock the vault. Keep the unsaved form
+    // encrypted in memory until the same vault is unlocked again.
+    pub fn seal_edit(&self, draft: &impl Serialize) -> Result<Zeroizing<Vec<u8>>> {
         let nonce = vault::random::<NONCE>()?;
-        let mut data = Zeroizing::new(serde_json::to_vec(accounts).map_err(|_| "账户编码失败。")?);
+        let mut bytes =
+            Zeroizing::new(serde_json::to_vec(draft).map_err(|_| "无法保留编辑内容。")?);
+        self.cipher()
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(b"TwinKey-account-edit"),
+                &mut *bytes,
+            )
+            .map_err(|_| "无法保留编辑内容。")?;
+        bytes.extend_from_slice(&nonce);
+        Ok(bytes)
+    }
+    pub fn open_edit<T: serde::de::DeserializeOwned>(&self, bytes: &mut [u8]) -> Result<T> {
+        let end = bytes.len().checked_sub(NONCE).ok_or("无效的编辑内容。")?;
+        let (data, nonce) = bytes.split_at_mut(end);
+        let plain = self
+            .cipher()
+            .open_in_place(
+                aead::Nonce::assume_unique_for_key(nonce.try_into().unwrap()),
+                aead::Aad::from(b"TwinKey-account-edit"),
+                data,
+            )
+            .map_err(|_| "无法恢复编辑内容。")?;
+        serde_json::from_slice(plain).map_err(|_| "无法恢复编辑内容。".into())
+    }
+
+    fn save(&self, accounts: &[Account], webdav: Option<&Backup>, create: bool) -> Result<()> {
+        let nonce = vault::random::<NONCE>()?;
+        let mut data = Zeroizing::new(
+            serde_json::to_vec(&Contents { accounts, webdav }).map_err(|_| "账户编码失败。")?,
+        );
         if data.len() as u64 + (NONCE + 16) as u64 > LIMIT {
             return Err("账户库超过 8 MiB。".into());
         }
@@ -129,20 +177,53 @@ impl Vault {
     }
 
     pub fn update<T>(&mut self, f: impl FnOnce(&mut Vec<Account>) -> Result<T>) -> Result<T> {
+        self.change(true, f)
+    }
+
+    fn change<T>(
+        &mut self,
+        enqueue: bool,
+        f: impl FnOnce(&mut Vec<Account>) -> Result<T>,
+    ) -> Result<T> {
         let mut next = self.accounts.clone();
         let result = f(&mut next)?;
         vault::validate_accounts(&next)?;
         account::sort_accounts(&mut next);
-        self.save(&next, false)?;
+        let mut backup = self.webdav.clone();
+        if let Some(b) = &mut backup {
+            b.track(&self.accounts, &next, enqueue)?;
+        }
+        self.save(&next, backup.as_ref(), false)?;
+        self.webdav = backup;
         self.accounts = next;
         Ok(result)
     }
 
-    pub fn merge(&mut self, accounts: Vec<Account>) -> Result<usize> {
-        self.update(|existing| {
+    pub fn configure_webdav(&mut self, config: Option<Config>) -> Result<()> {
+        let backup = config
+            .map(|c| Backup::start(c, &self.accounts))
+            .transpose()?;
+        self.save(&self.accounts, backup.as_ref(), false)?;
+        self.webdav = backup;
+        Ok(())
+    }
+
+    pub fn uploaded(&mut self, id: [u8; 16]) -> Result<()> {
+        if let Some(mut backup) = self.webdav.clone()
+            && backup.acknowledge(id)
+        {
+            self.save(&self.accounts, Some(&backup), false)?;
+            self.webdav = Some(backup);
+        }
+        Ok(())
+    }
+
+    pub fn merge(&mut self, accounts: Vec<Account>, enqueue: bool) -> Result<usize> {
+        self.change(enqueue, |existing| {
             let before = existing.len();
             for mut entry in accounts {
-                if existing.iter().any(|old| old.same_token(&entry)) {
+                if let Some(local) = existing.iter_mut().find(|old| old.same_token(&entry)) {
+                    local.icon.merge(&entry.icon);
                     continue;
                 }
                 if existing.len() == MAX_ACCOUNTS {

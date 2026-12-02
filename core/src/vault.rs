@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 const BACKUP_MAGIC: &[u8; 8] = b"TWINKEY1";
 pub const LIMIT: u64 = 8 * 1024 * 1024;
 const ITERATIONS: u32 = 600_000;
+pub const LOCAL_PASSWORD_HINT: &str = "至少 6 个字符";
 pub const BACKUP_PASSWORD_HINT: &str = "至少 8 个字符";
 pub const MAX_ACCOUNTS: usize = 2000;
 pub struct Key {
@@ -30,6 +31,13 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
         .fill(&mut out)
         .map_err(|_| "系统随机数不可用。")?;
     Ok(out)
+}
+
+pub fn validate_local_password(password: &str) -> Result<()> {
+    if password.trim().chars().count() < 6 {
+        return Err(format!("账户库密码{LOCAL_PASSWORD_HINT}。"));
+    }
+    Ok(())
 }
 
 pub fn validate_backup_password(password: &str) -> Result<()> {

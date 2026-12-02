@@ -5,35 +5,25 @@ use windows::{
         Credentials::{
             KeyCredentialCreationOption, KeyCredentialManager as Manager,
             KeyCredentialStatus as Status,
-            UI::{UserConsentVerificationResult as Verification, UserConsentVerifier},
         },
         Cryptography::CryptographicBuffer,
     },
     Win32::{
-        Foundation::{HLOCAL, HWND, LocalFree},
+        Foundation::{HLOCAL, LocalFree},
         Security::Cryptography::{
             CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
         },
-        System::WinRT::{
-            IUserConsentVerifierInterop, RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
-        },
-        UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, IsWindowVisible},
+        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
     },
-    core::{Array, HSTRING, PCWSTR, factory},
+    core::{Array, HSTRING, PCWSTR},
 };
-use windows_future::IAsyncOperation;
 use zeroize::{Zeroize, Zeroizing};
-
-mod account_prompt;
 
 pub type Challenge = [u8; 32];
 
-pub enum Binding {
-    WindowsUser,
-    Hello {
-        challenge: Challenge,
-        entropy: Zeroizing<[u8; 32]>,
-    },
+pub struct HelloProof {
+    pub challenge: Challenge,
+    pub entropy: Zeroizing<[u8; 32]>,
 }
 
 pub(crate) fn protect(
@@ -87,57 +77,6 @@ fn system_error(error: windows::core::Error) -> String {
     )
 }
 
-fn verified_user(
-    result: Verification,
-    verify_account: impl FnOnce() -> Result<()>,
-) -> Result<Binding> {
-    match result {
-        Verification::Verified => Ok(Binding::WindowsUser),
-        Verification::Canceled => Err("验证已取消，账户库仍已锁定。".into()),
-        Verification::DeviceNotPresent | Verification::NotConfiguredForUser => {
-            verify_account().map(|()| Binding::WindowsUser)
-        }
-        Verification::DeviceBusy => Err("Windows Hello 正忙，请稍后重试。".into()),
-        Verification::DisabledByPolicy => Err("Windows Hello 已被系统策略禁用。".into()),
-        Verification::RetriesExhausted => Err("验证尝试次数过多，请稍后重试。".into()),
-        _ => Err("Windows 身份验证失败，账户库仍已锁定。".into()),
-    }
-}
-
-// NSH owns the HWND. Match the visible TwinKey window in this process, even at cold startup.
-fn verification_window() -> Result<HWND> {
-    let title = HSTRING::from(crate::WINDOW_TITLE);
-    let mut after = None;
-    while let Ok(hwnd) = unsafe { FindWindowExW(None, after, PCWSTR::null(), &title) } {
-        let mut process = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
-        if process == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            return Ok(hwnd);
-        }
-        after = Some(hwnd);
-    }
-    Err("请切换到 TwinKey 窗口，再次点击解锁。".into())
-}
-
-fn verify_for_window() -> Result<Binding> {
-    let hwnd = verification_window()?;
-    let verifier = match factory::<UserConsentVerifier, IUserConsentVerifierInterop>() {
-        Ok(verifier) => verifier,
-        // Windows 10 does not expose the window-scoped Hello consent interface.
-        Err(error) if error.code() == windows::Win32::Foundation::E_NOINTERFACE => {
-            return account_prompt::verify(hwnd).map(|()| Binding::WindowsUser);
-        }
-        Err(error) => return Err(system_error(error)),
-    };
-    let message = HSTRING::from("请验证身份以解锁 TwinKey 账户库。");
-    let request: IAsyncOperation<Verification> =
-        unsafe { verifier.RequestVerificationForWindowAsync(hwnd, &message) }
-            .map_err(system_error)?;
-    verified_user(request.join().map_err(system_error)?, || {
-        account_prompt::verify(hwnd)
-    })
-}
-
 fn check_status(status: Status) -> Result<()> {
     match status {
         Status::Success => Ok(()),
@@ -156,7 +95,7 @@ fn check_status(status: Status) -> Result<()> {
 }
 
 // Run on a dedicated MTA worker so the NSH window keeps processing messages during the prompt.
-pub fn authenticate(source: vault::LocalFile) -> Result<Binding> {
+pub fn sign(saved: Option<Challenge>) -> Result<HelloProof> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(system_error)?;
     struct Apartment;
     impl Drop for Apartment {
@@ -165,18 +104,13 @@ pub fn authenticate(source: vault::LocalFile) -> Result<Binding> {
         }
     }
     let _apartment = Apartment;
-    let saved = match source {
-        vault::LocalFile::Password(_) => return verify_for_window(),
-        vault::LocalFile::Hello(challenge) => Some(challenge),
-        vault::LocalFile::New => None,
-    };
     // Existing Hello vaults require their original signing key.
     if saved.is_none()
         && !Manager::IsSupportedAsync()
             .and_then(|op| op.join())
             .map_err(system_error)?
     {
-        return verify_for_window();
+        return Err("此设备尚未配置 Windows Hello。可返回设置账户库密码。".into());
     }
     let name = HSTRING::from("TwinKey.SystemAccount.v1");
     let open = || {
@@ -214,46 +148,12 @@ pub fn authenticate(source: vault::LocalFile) -> Result<Binding> {
     let mut entropy = Zeroizing::new([0u8; 32]);
     entropy.copy_from_slice(digest::digest(&digest::SHA256, &bytes).as_ref());
     bytes[..].zeroize();
-    Ok(Binding::Hello { challenge, entropy })
+    Ok(HelloProof { challenge, entropy })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_explicit_windows_verification_unlocks_a_dpapi_vault() {
-        assert!(matches!(
-            verified_user(Verification::Verified, || panic!(
-                "unexpected second prompt"
-            )),
-            Ok(Binding::WindowsUser)
-        ));
-        for error in [
-            Verification::DisabledByPolicy,
-            Verification::DeviceBusy,
-            Verification::RetriesExhausted,
-            Verification::Canceled,
-            Verification(99),
-        ] {
-            assert!(
-                verified_user(error, || panic!(
-                    "a rejected Hello request must stay rejected"
-                ))
-                .is_err()
-            );
-        }
-        for unavailable in [
-            Verification::DeviceNotPresent,
-            Verification::NotConfiguredForUser,
-        ] {
-            assert!(verified_user(unavailable, || Err("canceled or denied".into())).is_err());
-            assert!(matches!(
-                verified_user(unavailable, || Ok(())),
-                Ok(Binding::WindowsUser)
-            ));
-        }
-    }
-
     #[test]
     fn hello_signature_requires_success() {
         assert!(check_status(Status::Success).is_ok());

@@ -1,5 +1,11 @@
-use crate::{platform, store::Vault};
+mod account_edit;
+mod dav;
+use crate::{feedback::Toaster, platform, store::Vault};
 use nsh_core::{platform::Lifecycle, prelude::*};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -24,6 +30,7 @@ enum Page {
     Locked,
     Home,
     Tools,
+    WebDav,
     Add,
     Edit(u64),
     Delete(u64),
@@ -43,12 +50,16 @@ struct Ui {
     page: Signal<Page>,
     rev: Signal<u64>,
     time: Signal<u64>,
-    message: Signal<String>,
+    toaster: Toaster,
     search: Signal<String>,
     active: Stored<Instant>,
     generation: Stored<u64>,
     busy: Signal<bool>,
+    dav_task: Signal<dav::Task>,
+    dav_cancel: Stored<Arc<AtomicBool>>,
+    tls_ready: bool,
     document: Stored<Option<(Pick, String)>>,
+    picked_icon: Stored<Option<account_edit::Picked>>,
 }
 
 fn now() -> u64 {
@@ -96,11 +107,27 @@ fn field<T: AsRef<str> + From<String> + 'static>(
     value: Signal<T>,
     masked: bool,
 ) -> View {
+    input_field(
+        u,
+        title,
+        hint,
+        value,
+        nsh_core::element::input().masked(masked),
+    )
+}
+
+fn input_field<T: AsRef<str> + From<String> + 'static>(
+    u: Ui,
+    title: &'static str,
+    hint: &'static str,
+    value: Signal<T>,
+    control: nsh_core::element::Input,
+) -> View {
     view()
         .gap(px(6.))
         .child(label(title, 14., INK, FontWeight::MEDIUM))
         .child(
-            nsh_core::element::input()
+            control
                 .h(px(52.))
                 .px(px(12.))
                 .bg(rgb(WHITE))
@@ -113,7 +140,6 @@ fn field<T: AsRef<str> + From<String> + 'static>(
                 .placeholder_color(rgb(MUTED))
                 .caret_color(rgb(BLUE))
                 .auto_correct(false)
-                .masked(masked)
                 .max_length(4096)
                 .label(title)
                 .placeholder(hint)
@@ -143,9 +169,6 @@ impl Ui {
     fn touch(self) {
         self.active.replace(Instant::now());
     }
-    fn say(self, s: impl Into<String>) {
-        self.message.set(s.into());
-    }
     fn changed(self) {
         self.rev.update(|v| *v += 1);
     }
@@ -154,16 +177,18 @@ impl Ui {
             return;
         }
         self.touch();
-        self.say("");
         dismiss_keyboard();
         self.page.set(page);
     }
     fn lock(self) {
+        self.dav_cancel
+            .replace(Arc::new(AtomicBool::new(false)))
+            .store(true, Ordering::Relaxed);
         self.generation.with(|n| *n += 1);
         self.vault.replace(None);
         self.busy.set(false);
         self.search.set(String::new());
-        self.message.set(String::new());
+        self.toaster.clear();
         self.page.set(Page::Locked);
         self.changed();
     }
@@ -181,13 +206,14 @@ impl Ui {
                 self.document.replace(None);
                 self.changed();
                 self.go(destination);
-                self.say(if n == 0 {
+                self.toaster.show(if n == 0 {
                     "账户已存在".into()
                 } else {
                     format!("已添加 {n} 个账户")
                 });
+                self.upload_pending();
             }
-            Err(e) => self.say(e),
+            Err(e) => self.toaster.show(e),
         }
     }
     fn choose(self, kind: Pick) {
@@ -205,7 +231,7 @@ impl Ui {
                         self.go(Page::Import);
                     }
                     Ok(None) => (),
-                    Err(e) => self.say(e),
+                    Err(e) => self.toaster.show(e),
                 }
             })
         });
@@ -218,7 +244,7 @@ impl Ui {
                 return false;
             }
             Page::Delete(id) => self.go(Page::Edit(id)),
-            Page::Export => self.go(Page::Tools),
+            Page::WebDav | Page::Export => self.go(Page::Tools),
             Page::Import => {
                 self.document.replace(None);
                 self.go(Page::Tools);
@@ -240,14 +266,33 @@ pub fn root() -> AnyElement {
         vault: stored(None),
         page: signal(Page::Locked),
         rev: signal(0),
-        time: signal(now()),
-        message: signal(String::new()),
+        time: crate::otp::code_clock(),
+        toaster: Toaster::new(),
         search: signal(String::new()),
         active: stored(Instant::now()),
         generation: stored(0),
         busy: signal(false),
+        dav_task: signal(dav::Task::Idle),
+        dav_cancel: stored(Arc::new(AtomicBool::new(false))),
+        tls_ready: platform::init_tls().is_ok(),
         document: stored(None),
+        picked_icon: stored(None),
     };
+    let shared = computed(move || {
+        if u.page.get() != Page::Home {
+            return None;
+        }
+        u.rev.get();
+        let query = u.search.get().trim().to_lowercase();
+        u.vault.with(|v| {
+            twinkey_core::account::shared_period(
+                v.iter()
+                    .flat_map(|v| v.accounts.iter())
+                    .filter(|a| matches_search(a, &query))
+                    .map(|a| a.period),
+            )
+        })
+    });
     effect(move || {
         if lifecycle() == Lifecycle::Background {
             untracked(|| u.lock());
@@ -255,7 +300,6 @@ pub fn root() -> AnyElement {
     });
     on_back_press(move || u.back());
     set_interval(Duration::from_secs(1), move || {
-        u.time.set(now());
         if u.vault.with(|v| v.is_some()) && u.active.with(|v| v.elapsed() >= IDLE) {
             u.lock();
         }
@@ -283,30 +327,27 @@ pub fn root() -> AnyElement {
                     .into_element(),
                 })),
         )
-        .child(when(
-            move || !u.message.get().is_empty(),
-            move || {
-                view().px(px(20.)).py(px(9.)).bg(rgb(TINT)).child(
-                    text(move || u.message.get())
-                        .text_size(px(14.))
-                        .text_color(rgb(INK)),
-                )
-            },
-        ))
+        .child(dynamic(move || {
+            shared
+                .get()
+                .map(|period| crate::otp::refresh_bar(u.time, period, BLUE, LINE))
+        }))
         .child(dynamic(move || {
             let page = u.page.get();
             u.rev.get();
             untracked(|| match page {
                 Page::Locked => unlock(u),
-                Page::Home => home(u),
+                Page::Home => home(u, shared),
                 Page::Tools => tools(u),
+                Page::WebDav => dav::page(u),
                 Page::Add => add(u),
-                Page::Edit(id) => edit(u, id),
+                Page::Edit(id) => account_edit::page(u, id),
                 Page::Delete(id) => delete(u, id),
                 Page::Export => export(u),
                 Page::Import => import(u),
             })
         }))
+        .child(u.toaster.host(|| 16.))
         .into_element()
 }
 
@@ -318,6 +359,54 @@ fn unlock(u: Ui) -> AnyElement {
     };
     let password = secret();
     let confirm = secret();
+    let submit = move || {
+        if u.busy.get_untracked() || u.page.get_untracked() != Page::Locked {
+            return;
+        }
+        let pass = password.get_untracked();
+        if new {
+            if let Err(e) = vault::validate_local_password(&pass) {
+                u.toaster.show(e);
+                return;
+            }
+            if !confirm.with_untracked(|v| v.as_str() == pass.as_str()) {
+                u.toaster.show("两次输入的账户库密码不一致。");
+                return;
+            }
+        }
+        let path = u.path.get();
+        let generation = u.generation.get();
+        u.busy.set(true);
+        u.toaster.clear();
+        dismiss_keyboard();
+        u.owner.run(|| {
+            spawn(async move {
+                let result = blocking(move || Vault::open(&path, &pass, new)).await;
+                if generation != u.generation.get() {
+                    return;
+                }
+                u.busy.set(false);
+                match result {
+                    Ok(Ok(vault)) => {
+                        u.vault.replace(Some(vault));
+                        u.upload_pending();
+                        u.go(
+                            if let Some(id) = u.picked_icon.with(|p| p.as_ref().map(|p| p.id)) {
+                                Page::Edit(id)
+                            } else if u.document.with(|d| d.is_some()) {
+                                Page::Import
+                            } else {
+                                Page::Home
+                            },
+                        );
+                    }
+                    Ok(Err(e)) => u.toaster.show(e),
+                    Err(_) => u.toaster.show("解锁中断，请重试。"),
+                }
+            })
+        });
+    };
+    let (password_input, confirm_input) = crate::password::inputs(new, submit);
     let mut form = panel()
         .child(label(
             if new {
@@ -334,70 +423,30 @@ fn unlock(u: Ui) -> AnyElement {
         } else {
             "请输入此设备的账户库密码。"
         }))
-        .child(field(
+        .child(input_field(
             u,
             "账户库密码",
-            if new { "至少 15 个字符" } else { "" },
+            if new { vault::LOCAL_PASSWORD_HINT } else { "" },
             password,
-            true,
+            password_input,
         ));
-    if new {
-        form = form.child(field(u, "确认账户库密码", "", confirm, true));
+    if let Some(input) = confirm_input {
+        form = form.child(input_field(u, "确认账户库密码", "", confirm, input));
     }
     content(form.child(dynamic(move || {
         if u.busy.get() {
             note("正在解锁…").into_element()
         } else {
-            let path = path.clone();
-            button(
-                if new { "创建并解锁" } else { "解锁" },
-                true,
-                move || {
-                    if u.busy.get_untracked() {
-                        return;
-                    }
-                    let pass = password.get_untracked();
-                    if new
-                        && (pass.trim().chars().count() < 15
-                            || !confirm.with_untracked(|v| v.as_str() == pass.as_str()))
-                    {
-                        u.say("请两次输入相同的账户库密码，至少 15 个字符。");
-                        return;
-                    }
-                    let path = path.clone();
-                    let generation = u.generation.get();
-                    u.busy.set(true);
-                    u.say("");
-                    dismiss_keyboard();
-                    u.owner.run(|| {
-                        spawn(async move {
-                            let result = blocking(move || Vault::open(&path, &pass, new)).await;
-                            if generation != u.generation.get() {
-                                return;
-                            }
-                            u.busy.set(false);
-                            match result {
-                                Ok(Ok(vault)) => {
-                                    u.vault.replace(Some(vault));
-                                    u.go(if u.document.with(|d| d.is_some()) {
-                                        Page::Import
-                                    } else {
-                                        Page::Home
-                                    });
-                                }
-                                Ok(Err(e)) => u.say(e),
-                                Err(_) => u.say("解锁中断，请重试。"),
-                            }
-                        })
-                    });
-                },
-            )
-            .into_element()
+            button(if new { "创建并解锁" } else { "解锁" }, true, submit).into_element()
         }
     })))
 }
 
-fn home(u: Ui) -> AnyElement {
+fn matches_search(a: &Account, query: &str) -> bool {
+    a.issuer.to_lowercase().contains(query) || a.name.to_lowercase().contains(query)
+}
+
+fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
     let body = panel().child(
         row()
             .justify_between()
@@ -424,12 +473,17 @@ fn home(u: Ui) -> AnyElement {
                         .map(|v| {
                             v.accounts
                                 .iter()
-                                .filter(|a| {
-                                    a.issuer.to_lowercase().contains(&query)
-                                        || a.name.to_lowercase().contains(&query)
-                                })
+                                .filter(|a| matches_search(a, &query))
                                 .map(|a| {
-                                    (a.id, a.issuer.clone(), a.name.clone(), a.favorite, a.period)
+                                    (
+                                        a.id,
+                                        a.issuer.clone(),
+                                        a.name.clone(),
+                                        a.favorite,
+                                        a.period,
+                                        a.digits,
+                                        a.icon.custom.clone(),
+                                    )
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -438,7 +492,9 @@ fn home(u: Ui) -> AnyElement {
                 if entries.is_empty() {
                     return list.child(note("没有匹配的账户。"));
                 }
-                for (id, issuer, name, favorite, period) in entries {
+                let individual = shared.get().is_none();
+                for (id, issuer, name, favorite, period, digits, custom) in entries {
+                    let step = computed(move || u.time.get() / u64::from(period));
                     let title = if favorite {
                         format!("★ {issuer}")
                     } else {
@@ -476,28 +532,22 @@ fn home(u: Ui) -> AnyElement {
                             match result {
                                 Ok(()) => {
                                     u.changed();
-                                    u.say("验证码已复制");
+                                    u.toaster.show("验证码已复制");
                                 }
-                                Err(e) => u.say(e),
+                                Err(e) => u.toaster.show(e),
                             }
                         })
                         .child(label(title, 17., INK, FontWeight::SEMIBOLD))
                         .child(note(name))
-                        .child(
-                            text(move || {
-                                let time = u.time.get();
-                                u.vault.with(|v| {
-                                    v.as_ref()
-                                        .and_then(|v| v.accounts.iter().find(|a| a.id == id))
-                                        .map(|a| a.code(time))
-                                        .unwrap_or_default()
-                                })
+                        .child(crate::otp::digits(digits, 27., BLUE, move || {
+                            let seconds = step.get() * u64::from(period);
+                            u.vault.with(|v| {
+                                v.as_ref()
+                                    .and_then(|v| v.accounts.iter().find(|a| a.id == id))
+                                    .map(|a| a.code(seconds))
+                                    .unwrap_or_default()
                             })
-                            .font_family("monospace")
-                            .text_size(px(27.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(BLUE)),
-                        );
+                        }));
                     list = list.child(
                         row()
                             .px(px(16.))
@@ -505,24 +555,16 @@ fn home(u: Ui) -> AnyElement {
                             .gap(px(8.))
                             .rounded(px(14.))
                             .bg(rgb(WHITE))
+                            .child(custom.as_ref().map(account_edit::image))
                             .child(copy)
-                            .child(
-                                view()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .child(
-                                        text(move || {
-                                            format!(
-                                                "{} 秒",
-                                                u64::from(period)
-                                                    - u.time.get() % u64::from(period)
-                                            )
-                                        })
-                                        .text_size(px(12.))
-                                        .text_color(rgb(MUTED)),
-                                    )
-                                    .child(button("管理", false, move || u.go(Page::Edit(id)))),
-                            ),
+                            .child(button("管理", false, move || u.go(Page::Edit(id))))
+                            .child(individual.then(|| {
+                                crate::otp::refresh_bar(u.time, period, BLUE, LINE)
+                                    .absolute()
+                                    .left(px(16.))
+                                    .bottom(px(4.))
+                                    .w(px(64.))
+                            })),
                     );
                 }
                 list
@@ -534,6 +576,9 @@ fn tools(u: Ui) -> AnyElement {
     content(
         panel()
             .child(label("账户库", 28., INK, FontWeight::BOLD))
+            .child(button("WebDAV 自动备份", false, move || {
+                u.go(Page::WebDav)
+            }))
             .child(button("导出加密备份", true, move || {
                 u.go(Page::Export)
             }))
@@ -619,65 +664,12 @@ fn add(u: Ui) -> AnyElement {
                     })()
                 };
                 u.saved(
-                    parsed.and_then(|a| u.edit(|v| v.merge(vec![a]))),
+                    parsed.and_then(|a| u.edit(|v| v.merge(vec![a], true))),
                     Page::Home,
                 );
             }))
             .child(button("从二维码图片添加", false, move || {
                 u.choose(Pick::Qr)
-            })),
-    )
-}
-
-fn edit(u: Ui, id: u64) -> AnyElement {
-    let Some((issuer, name, fav)) = u.vault.with(|v| {
-        v.as_ref()?
-            .accounts
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| (a.issuer.clone(), a.name.clone(), a.favorite))
-    }) else {
-        return content(panel().child(note("找不到账户。")));
-    };
-    let issuer = signal(issuer);
-    let name = signal(name);
-    let favorite = signal(fav);
-    content(
-        panel()
-            .child(label("管理账户", 28., INK, FontWeight::BOLD))
-            .child(field(u, "服务名称", "", issuer, false))
-            .child(field(u, "账户名", "", name, false))
-            .child(dynamic(move || {
-                button(
-                    if favorite.get() {
-                        "已收藏 · 取消收藏"
-                    } else {
-                        "收藏账户"
-                    },
-                    false,
-                    move || favorite.update(|v| *v = !*v),
-                )
-            }))
-            .child(button("保存更改", true, move || {
-                let result = u.edit(|v| {
-                    v.update(|list| {
-                        let a = list.iter_mut().find(|a| a.id == id).ok_or("找不到账户。")?;
-                        a.issuer = issuer.get_untracked().trim().into();
-                        a.name = name.get_untracked().trim().into();
-                        a.favorite = favorite.get_untracked();
-                        a.validate()
-                    })
-                });
-                match result {
-                    Ok(()) => {
-                        u.go(Page::Home);
-                        u.say("已保存更改");
-                    }
-                    Err(e) => u.say(e),
-                }
-            }))
-            .child(button("删除账户", false, move || {
-                u.go(Page::Delete(id))
             })),
     )
 }
@@ -704,7 +696,7 @@ fn delete(u: Ui, id: u64) -> AnyElement {
                     })
                 }) {
                     Ok(()) => u.go(Page::Home),
-                    Err(e) => u.say(e),
+                    Err(e) => u.toaster.show(e),
                 }
             })),
     )
@@ -733,23 +725,23 @@ fn export(u: Ui) -> AnyElement {
                 }
                 let pass = password.get_untracked();
                 if let Err(e) = vault::validate_backup_password(&pass) {
-                    u.say(e);
+                    u.toaster.show(e);
                     return;
                 }
                 if !confirm.with_untracked(|c| c.as_str() == pass.as_str()) {
-                    u.say("两次输入的备份密码不一致。");
+                    u.toaster.show("两次输入的备份密码不一致。");
                     return;
                 }
                 let rows = match u.edit(|v| Ok(v.accounts.clone())) {
                     Ok(rows) => rows,
                     Err(e) => {
-                        u.say(e);
+                        u.toaster.show(e);
                         return;
                     }
                 };
                 let generation = u.generation.get();
                 u.busy.set(true);
-                u.say("正在加密备份…");
+                u.toaster.show("正在加密备份…");
                 dismiss_keyboard();
                 u.owner.run(|| {
                     spawn(async move {
@@ -764,17 +756,17 @@ fn export(u: Ui) -> AnyElement {
                         let sealed = match result {
                             Ok(Ok(data)) => data,
                             Ok(Err(e)) => {
-                                u.say(e);
+                                u.toaster.show(e);
                                 return;
                             }
                             Err(_) => {
-                                u.say("备份中断，请重试。");
+                                u.toaster.show("备份中断，请重试。");
                                 return;
                             }
                         };
                         // Only ciphertext crosses the switch to the system file chooser.
                         u.busy.set(true);
-                        u.say("");
+                        u.toaster.clear();
                         let res = match platform::choose_document("application/octet-stream", true)
                             .await
                         {
@@ -786,10 +778,10 @@ fn export(u: Ui) -> AnyElement {
                         match res {
                             Ok(true) => {
                                 u.go(Page::Tools);
-                                u.say("加密备份已保存");
+                                u.toaster.show("加密备份已保存");
                             }
                             Ok(false) => (),
-                            Err(e) => u.say(e),
+                            Err(e) => u.toaster.show(e),
                         }
                     })
                 });
@@ -839,7 +831,7 @@ fn import(u: Ui) -> AnyElement {
             let uri = uri.clone();
             let password = password.get_untracked();
             u.busy.set(true);
-            u.say("正在读取文件…");
+            u.toaster.show("正在读取文件…");
             u.owner.run(|| {
                 spawn(async move {
                     let result = blocking(move || match kind {
@@ -863,7 +855,7 @@ fn import(u: Ui) -> AnyElement {
                     let rows = result
                         .map_err(|_| "读取文件中断。".to_string())
                         .and_then(|r| r);
-                    u.saved(rows.and_then(|a| u.edit(|v| v.merge(a))), Page::Home);
+                    u.saved(rows.and_then(|a| u.edit(|v| v.merge(a, true))), Page::Home);
                 })
             });
         },

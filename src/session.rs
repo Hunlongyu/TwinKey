@@ -1,12 +1,22 @@
+#[cfg(windows)]
+use crate::system_auth::{Challenge, HelloProof};
+#[cfg(target_os = "macos")]
+use arboard::SetExtApple;
+#[cfg(target_os = "linux")]
+use arboard::SetExtLinux;
+#[cfg(windows)]
+type ClipboardReceipt = std::num::NonZeroU32;
+#[cfg(unix)]
+struct ClipboardReceipt {
+    owner: arboard::Clipboard,
+    code: zeroize::Zeroizing<String>,
+}
 use crate::{
     account::{self, Account, Result},
-    system_auth::Binding,
     vault::{self, Key, LocalFile, LocalKey, Location},
-    webdav::{Backup, Batch, Config},
+    webdav::{Backup, Config},
 };
 use std::{
-    collections::HashSet,
-    num::NonZeroU32,
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,7 +39,7 @@ pub struct Session {
     pub mode: Mode,
     pub location: Location,
     pub active: Instant,
-    clipboard: Option<(NonZeroU32, Instant)>,
+    clipboard: Option<(ClipboardReceipt, Instant)>,
 }
 
 impl Session {
@@ -49,21 +59,44 @@ impl Session {
     pub fn idle(&self) -> bool {
         !matches!(self.mode, Mode::Locked) && self.active.elapsed() >= Duration::from_secs(300)
     }
-    pub fn finish_unlock(&mut self, source: LocalFile, binding: Binding) -> Result<()> {
-        if !matches!(self.mode, Mode::Locked) || vault::inspect(&self.location.file)? != source {
-            return Err("账户库已更改，请重新验证。".into());
+    pub fn begin_unlock(&mut self) -> Result<LocalFile> {
+        let source = self.locked_source()?;
+        if let LocalFile::Password(salt) = source {
+            self.mode = Mode::Password(Some(salt));
+            self.active = Instant::now();
         }
-        let key = LocalKey::from_windows(binding);
+        Ok(source)
+    }
+
+    pub fn setup_password(&mut self) -> Result<()> {
+        if self.locked_source()? != LocalFile::New {
+            return Err("账户库已存在，请重新解锁。".into());
+        }
+        self.mode = Mode::Password(None);
         self.active = Instant::now();
-        match (source, key) {
-            (LocalFile::Password(salt), _) => self.mode = Mode::Password(Some(salt)),
-            (LocalFile::New, None) => self.mode = Mode::Password(None),
-            (LocalFile::Hello(_), None) => {
-                return Err("此账户库需要原 Windows Hello 凭据。".into());
-            }
-            (_, Some(key)) => return self.open_local(source, key),
-        }
         Ok(())
+    }
+
+    fn locked_source(&self) -> Result<LocalFile> {
+        if !matches!(self.mode, Mode::Locked) {
+            return Err("账户库状态已更改，请重新解锁。".into());
+        }
+        vault::inspect(&self.location.file)
+    }
+
+    #[cfg(windows)]
+    pub fn finish_hello(&mut self, saved: Option<Challenge>, proof: HelloProof) -> Result<()> {
+        let source = saved.map_or(LocalFile::New, LocalFile::Hello);
+        if self.locked_source()? != source || saved.is_some_and(|c| c != proof.challenge) {
+            return Err("账户库与本次 Windows Hello 凭据不匹配。".into());
+        }
+        self.open_local(
+            source,
+            LocalKey::Hello {
+                challenge: proof.challenge,
+                entropy: proof.entropy,
+            },
+        )
     }
 
     pub fn unlock_password(&mut self, password: &str, confirmation: Option<&str>) -> Result<()> {
@@ -71,7 +104,7 @@ impl Session {
             self.lock();
         }
         let Mode::Password(saved_salt) = self.mode else {
-            return Err("请先验证 Windows 身份。".into());
+            return Err("请重新打开账户库解锁页。".into());
         };
         let source = saved_salt.map_or(LocalFile::New, LocalFile::Password);
         if vault::inspect(&self.location.file)? != source {
@@ -80,27 +113,28 @@ impl Session {
         let salt = match saved_salt {
             Some(salt) => salt,
             None => {
-                if password.trim().chars().count() < 15 {
-                    return Err("账户库密码至少需要 15 个字符。".into());
-                }
+                vault::validate_local_password(password)?;
                 if Some(password) != confirmation {
                     return Err("两次输入的账户库密码不一致。".into());
                 }
                 vault::random()?
             }
         };
-        self.open_local(source, LocalKey::password(password, salt)?)
+        self.open_local(
+            source,
+            LocalKey::password(password, salt, saved_salt.is_none())?,
+        )
     }
 
     fn open_local(&mut self, source: LocalFile, key: LocalKey) -> Result<()> {
         let (mut accounts, webdav) = match source {
+            #[cfg(windows)]
+            LocalFile::Hello(_) => vault::read_local(&self.location.file, &key)?,
             LocalFile::New => {
                 vault::write_local(&self.location.file, &key, &[], None, true)?;
                 (Vec::new(), None)
             }
-            LocalFile::Password(_) | LocalFile::Hello(_) => {
-                vault::read_local(&self.location.file, &key)?
-            }
+            LocalFile::Password(_) => vault::read_local(&self.location.file, &key)?,
         };
         account::sort_accounts(&mut accounts);
         self.accounts = accounts;
@@ -138,21 +172,7 @@ impl Session {
         account::sort_accounts(&mut next);
         let mut webdav = self.webdav.clone();
         if let Some(backup) = &mut webdav {
-            if enqueue && next.len() > self.accounts.len() {
-                let existing: HashSet<_> = self.accounts.iter().map(|a| a.id).collect();
-                let added = next
-                    .iter()
-                    .map(|a| a.id)
-                    .filter(|id| !existing.contains(id))
-                    .collect();
-                backup.pending.push(Batch::new(added)?);
-            } else if next.len() < self.accounts.len() {
-                let live: HashSet<_> = next.iter().map(|a| a.id).collect();
-                for batch in &mut backup.pending {
-                    batch.accounts.retain(|id| live.contains(id));
-                }
-                backup.pending.retain(|b| !b.accounts.is_empty());
-            }
+            backup.track(&self.accounts, &next, enqueue)?;
         }
         vault::write_local(&self.location.file, key, &next, webdav.as_ref(), false)?;
         self.accounts = next;
@@ -161,10 +181,7 @@ impl Session {
     }
     pub fn configure_webdav(&mut self, config: Option<Config>) -> Result<()> {
         let backup = match config {
-            Some(config) => Some(Backup {
-                config,
-                pending: vec![Batch::new(self.accounts.iter().map(|a| a.id).collect())?],
-            }),
+            Some(config) => Some(Backup::start(config, &self.accounts)?),
             None => None,
         };
         self.save_webdav(backup)
@@ -182,27 +199,31 @@ impl Session {
     }
     pub fn next_upload(&self) -> Option<(Config, [u8; 16], Vec<Account>)> {
         self.binding().ok()?;
-        let backup = self.webdav.as_ref()?;
-        let batch = backup.pending.first()?;
-        let ids: HashSet<_> = batch.accounts.iter().copied().collect();
-        let accounts = self
-            .accounts
-            .iter()
-            .filter(|a| ids.contains(&a.id))
-            .cloned()
-            .collect();
-        Some((backup.config.clone(), batch.id, accounts))
+        self.webdav.as_ref()?.next(&self.accounts)
     }
     pub fn uploaded(&mut self, id: [u8; 16]) -> Result<()> {
         if let Some(mut backup) = self.webdav.clone()
-            && backup.pending.first().is_some_and(|b| b.id == id)
+            && backup.acknowledge(id)
         {
-            backup.pending.remove(0);
             self.save_webdav(Some(backup))?;
         }
         Ok(())
     }
     pub fn copy(&mut self, id: u64) -> Result<()> {
+        #[cfg(unix)]
+        return self.copy_with(id, |code| {
+            let mut owner = arboard::Clipboard::new().map_err(|_| "无法打开系统剪贴板。")?;
+            owner
+                .set()
+                .exclude_from_history()
+                .text(code)
+                .map_err(|_| "复制失败，请重试。")?;
+            Ok(Some(ClipboardReceipt {
+                owner,
+                code: zeroize::Zeroizing::new(code.to_owned()),
+            }))
+        });
+        #[cfg(windows)]
         self.copy_with(id, |code| {
             let _guard = clipboard_win::Clipboard::new_attempts(12)
                 .map_err(|_| "剪贴板正被占用，请重试。")?;
@@ -213,7 +234,7 @@ impl Session {
     pub(crate) fn copy_with(
         &mut self,
         id: u64,
-        write: impl FnOnce(&str) -> Result<Option<NonZeroU32>>,
+        write: impl FnOnce(&str) -> Result<Option<ClipboardReceipt>>,
     ) -> Result<()> {
         if self.idle() {
             return Err("账户库已锁定，请重新解锁。".into());
@@ -240,6 +261,16 @@ impl Session {
         .map_err(|e| format!("验证码已复制，次数未保存。{e}"))
     }
     pub fn clear_clipboard(&mut self, force: bool) {
+        #[cfg(unix)]
+        if let Some((receipt, deadline)) = self.clipboard.as_mut()
+            && (force || Instant::now() >= *deadline)
+        {
+            if receipt.owner.get_text().ok().as_deref() == Some(receipt.code.as_str()) {
+                let _ = receipt.owner.clear();
+            }
+            self.clipboard = None;
+        }
+        #[cfg(windows)]
         if let Some((seq, deadline)) = self.clipboard
             && (force || Instant::now() >= deadline)
             && let Ok(_guard) = clipboard_win::Clipboard::new_attempts(2)
@@ -285,7 +316,8 @@ impl Session {
         let mut added = 0;
         self.mutate_accounts(enqueue, |accounts| {
             for mut a in incoming {
-                if accounts.iter().any(|b| b.same_token(&a)) {
+                if let Some(local) = accounts.iter_mut().find(|b| b.same_token(&a)) {
+                    local.icon.merge(&a.icon);
                     continue;
                 }
                 while accounts.iter().any(|b| b.id == a.id) {

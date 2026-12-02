@@ -1,5 +1,14 @@
 use nsh_core::prelude::*;
 #[cfg(target_os = "android")]
+#[path = "../../ui/feedback.rs"]
+mod feedback;
+#[cfg(target_os = "android")]
+#[path = "../../ui/otp.rs"]
+mod otp;
+#[cfg(target_os = "android")]
+#[path = "../../ui/password.rs"]
+mod password;
+#[cfg(target_os = "android")]
 mod platform;
 #[cfg(target_os = "android")]
 mod store;
@@ -22,3 +31,10 @@ pub fn App() -> impl IntoElement {
         text("TwinKey")
     } // NSH's desktop metadata builder registers the same root.
 }
+
+#[cfg(target_os = "android")]
+nsh::main!(
+    nsh_core::element::Root::of::<App>()
+        .app_id("io.github.hunlongyu.twinkey")
+        .appearance(nsh_core::element::Appearance::Light)
+);

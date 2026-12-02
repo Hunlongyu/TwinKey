@@ -18,7 +18,6 @@ impl Ui {
         };
         let cancelled = self.dav_cancelled.with(|flag| flag.clone());
         self.dav_task.set(Task::Upload);
-        self.dav_message.set(String::new());
         self.owner.run(|| {
             spawn(async move {
                 let result = blocking(move || webdav::upload(&config, id, &accounts))
@@ -28,10 +27,18 @@ impl Ui {
                 self.dav_task.set(Task::Idle);
                 if !cancelled.load(Ordering::Relaxed) {
                     match result.and_then(|()| self.session.with(|s| s.uploaded(id))) {
-                        Ok(()) => self.dav_message.set("备份已完成。".into()),
+                        Ok(()) => {
+                            if self.page.get_untracked() == Page::WebDav
+                                && self.session.with(|s| {
+                                    s.webdav.as_ref().is_some_and(|b| b.pending.is_empty())
+                                })
+                            {
+                                self.toaster.show("WebDAV 备份已完成。");
+                            }
+                        }
                         Err(e) => {
-                            self.dav_message.set(e);
-                            self.info("WebDAV 备份未完成，可在账户库中重试。");
+                            self.toaster
+                                .show(format!("WebDAV 备份未完成。{e} 可在账户库中重试。"));
                             return;
                         }
                     }
@@ -49,7 +56,6 @@ impl Ui {
         let cancelled = self.dav_cancelled.with(|flag| flag.clone());
         let worker_flag = cancelled.clone();
         self.dav_task.set(Task::Restore);
-        self.dav_message.set(String::new());
         self.owner.run(|| {
             spawn(async move {
                 let result = blocking(move || webdav::restore(&config, &worker_flag))
@@ -66,13 +72,13 @@ impl Ui {
                             if self.page.get_untracked() == Page::WebDav {
                                 self.go(Page::Home);
                             }
-                            self.info(if n == 0 {
+                            self.toaster.show(if n == 0 {
                                 "恢复完成，没有新账户。".into()
                             } else {
                                 format!("已从 WebDAV 恢复 {n} 个账户")
                             });
                         }
-                        Err(e) => self.dav_message.set(e),
+                        Err(e) => self.toaster.show(e),
                     }
                 }
                 self.upload_pending();
@@ -103,14 +109,6 @@ fn actions(u: Ui, buttons: impl Fn() -> View + 'static) -> View {
             Task::Restore => view().child(note("正在下载并验证备份…")),
             Task::Idle => buttons(),
         }))
-        .child(when(
-            move || !u.dav_message.get().is_empty(),
-            move || {
-                text(move || u.dav_message.get())
-                    .text_size(px(13.))
-                    .text_color(rgb(INK))
-            },
-        ))
 }
 
 fn configured(u: Ui, directory: String) -> View {
@@ -150,11 +148,10 @@ fn configured(u: Ui, directory: String) -> View {
                     }
                     match u.session.with(|s| s.configure_webdav(None)) {
                         Ok(()) => {
-                            u.dav_message.set(String::new());
                             u.changed();
-                            u.info("自动备份已关闭，远端文件已保留。");
+                            u.toaster.show("自动备份已关闭，远端文件已保留。");
                         }
-                        Err(e) => u.info(e),
+                        Err(e) => u.toaster.show(e),
                     }
                 }))
         }))
@@ -180,21 +177,21 @@ fn setup(u: Ui) -> View {
         let config = match config {
             Ok(c) => c,
             Err(e) => {
-                u.info(e);
+                u.toaster.show(e);
                 return;
             }
         };
         if mode.get_untracked() == 1 {
             u.restore_dav(config);
         } else if !backup.with_untracked(|p| confirm.with_untracked(|c| p == c)) {
-            u.info("两次输入的备份密码不一致。");
+            u.toaster.show("两次输入的备份密码不一致。");
         } else {
             match u.session.with(|s| s.configure_webdav(Some(config))) {
                 Ok(()) => {
                     u.changed();
                     u.upload_pending();
                 }
-                Err(e) => u.info(e),
+                Err(e) => u.toaster.show(e),
             }
         }
     };
@@ -208,7 +205,7 @@ fn setup(u: Ui) -> View {
         )
         .child(dynamic(move || {
             if mode.get() == 0 {
-                note("TwinKey 会自动创建备份目录。首次备份现有账户，以后只上传新增账户。")
+                note("首次备份所有账户，以后在新增账户或修改图标时自动备份。")
             } else {
                 note("填写备份时的 WebDAV 地址和密码。TwinKey 会找到备份并合并账户，跳过重复项。")
             }

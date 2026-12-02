@@ -1,5 +1,6 @@
-use super::*;
-use crate::{session::Session, system_auth::Binding, tests::samples, vault::Location};
+use crate::{session::Session, system_auth::HelloProof, tests::samples, vault::Location};
+use data_encoding::HEXLOWER;
+use std::sync::atomic::AtomicBool;
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
@@ -7,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
+use twinkey_core::webdav::*;
+use url::Url;
 
 // Minimal collection serving actual HTTP requests, with one deliberately lost MOVE response.
 #[derive(Default)]
@@ -136,10 +139,16 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
     assert!(!store.lock().unwrap().created);
     let open = |name| {
         let mut s = Session::at(Location::at(dir.path().join(name)).unwrap()).unwrap();
-        s.finish_unlock(
-            vault::inspect(&s.location.file).unwrap(),
-            Binding::Hello {
-                challenge: [1; 32],
+        let challenge = [1; 32];
+        let saved = match s.begin_unlock().unwrap() {
+            crate::vault::LocalFile::New => None,
+            crate::vault::LocalFile::Hello(saved) => Some(saved),
+            _ => panic!("expected a Hello vault"),
+        };
+        s.finish_hello(
+            saved,
+            HelloProof {
+                challenge,
                 entropy: zeroize::Zeroizing::new([2; 32]),
             },
         )
@@ -213,11 +222,51 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
             .iter()
             .all(|a| items[..2].iter().any(|b| a.same_token(b)))
     );
-    let mut wrong = config.clone();
-    wrong.backup_password.push('X');
+    // A change after the original batch was uploaded must survive a fresh restore,
+    // then removing the icon must override its older batch in any listing order.
+    let icon = twinkey_core::icon::CustomIcon::from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#).unwrap();
+    for custom in [Some(icon), None] {
+        local
+            .mutate(|rows| {
+                rows.iter_mut()
+                    .find(|a| a.id == items[0].id)
+                    .unwrap()
+                    .icon
+                    .set(custom.clone());
+                Ok(())
+            })
+            .unwrap();
+        let (cfg, id, batch) = local.next_upload().unwrap();
+        assert_eq!(batch.len(), 1);
+        upload(&cfg, id, &batch).unwrap();
+        local.uploaded(id).unwrap();
+        let archive = restore(&config, &cancelled).unwrap();
+        assert!(
+            archive
+                .iter()
+                .find(|a| a.same_token(&items[0]))
+                .unwrap()
+                .icon
+                .custom
+                == custom
+        );
+        assert_eq!(second.restore_webdav(archive).unwrap(), 0);
+        assert!(
+            second
+                .accounts
+                .iter()
+                .find(|a| a.same_token(&items[0]))
+                .unwrap()
+                .icon
+                .custom
+                == custom
+        );
+        assert!(second.next_upload().is_none());
+    }
+    let wrong = Config::new(&config.directory, "user", "pass", "test1234X").unwrap();
     assert!(upload(&wrong, [0; 16], &items).is_err());
     assert!(restore(&wrong, &cancelled).is_err());
-    wrong.password.push('X');
+    let wrong = Config::new(&config.directory, "user", "passX", "test1234").unwrap();
     assert!(
         restore(&wrong, &cancelled)
             .err()
@@ -242,57 +291,4 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
     assert!(empty.accounts.is_empty());
     drop(TcpStream::connect(address).unwrap());
     server.join().unwrap();
-}
-
-#[test]
-fn accepts_only_direct_batch_files_and_safe_directory_addresses() {
-    let base = "https://host/dav/";
-    assert!(Config::new(base, "", "", "备份测试123").is_err());
-    let name = "twinkey-0123456789abcdef0123456789abcdef.twinkey";
-    let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
-    for href in [
-        format!("/dav/{name}"),
-        format!("https://other/dav/{name}"),
-        format!("sub/{name}"),
-        "../elsewhere".into(),
-        KEY_FILE.into(),
-    ] {
-        xml.push_str(&format!("<response><href>{href}</href></response>"));
-    }
-    xml.push_str("</multistatus>");
-    assert_eq!(
-        list_backup_files(base, &xml).unwrap(),
-        BTreeSet::from([KEY_FILE.into(), name.into()])
-    );
-    assert!(list_backup_files(base, "<html/>").is_err());
-    for addr in [
-        "https://user:pass@host/dav",
-        "http://example.com",
-        "file:///tmp",
-        "https://host/dav?token=secret",
-    ] {
-        assert!(Config::new(addr, "", "", "1234567890").is_err());
-    }
-}
-
-#[test]
-fn appends_one_backup_directory_to_the_given_service_address() {
-    for (address, expected) in [
-        ("https://host", "https://host/TwinKey/"),
-        ("https://host/dav", "https://host/dav/TwinKey/"),
-        ("https://host/dav/", "https://host/dav/TwinKey/"),
-        ("https://host/dav/TwinKey", "https://host/dav/TwinKey/"),
-        ("https://host/dav/TwinKey/", "https://host/dav/TwinKey/"),
-        (
-            "https://host/user%20files/dav",
-            "https://host/user%20files/dav/TwinKey/",
-        ),
-    ] {
-        assert_eq!(
-            Config::new(address, "", "", "test password")
-                .unwrap()
-                .directory,
-            expected
-        );
-    }
 }

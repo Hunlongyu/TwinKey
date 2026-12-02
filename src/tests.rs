@@ -1,7 +1,7 @@
 use crate::{
     account::{Account, Hash, sort_accounts},
     session::Session,
-    system_auth::Binding,
+    system_auth::HelloProof,
     vault::{self, LocalFile, Location},
 };
 use data_encoding::BASE32_NOPAD;
@@ -9,14 +9,14 @@ use std::{fs, path::PathBuf};
 
 const LOCAL_PASSWORD: &str = "test vault passphrase";
 
-fn open_windows_user(session: &mut Session) {
-    let source = vault::inspect(&session.location.file).unwrap();
-    session.finish_unlock(source, Binding::WindowsUser).unwrap();
-    if matches!(session.mode, crate::session::Mode::Password(_)) {
-        session
-            .unlock_password(LOCAL_PASSWORD, Some(LOCAL_PASSWORD))
-            .unwrap();
+fn open_password_vault(session: &mut Session) {
+    let new = session.begin_unlock().unwrap() == LocalFile::New;
+    if new {
+        session.setup_password().unwrap();
     }
+    session
+        .unlock_password(LOCAL_PASSWORD, new.then_some(LOCAL_PASSWORD))
+        .unwrap();
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn count_only_successful_copies_and_reopen_in_rank_order() {
     let dir = tempfile::tempdir().unwrap();
     let start = || Location::at(dir.path().into()).and_then(Session::at);
     let mut session = start().unwrap();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     session
         .mutate(|list| {
             *list = samples();
@@ -136,7 +136,7 @@ fn count_only_successful_copies_and_reopen_in_rank_order() {
         .unwrap();
     drop(session);
     let mut reopened = start().unwrap();
-    open_windows_user(&mut reopened);
+    open_password_vault(&mut reopened);
     assert_eq!(
         (reopened.accounts[0].id, reopened.accounts[0].copies),
         (id, 1)
@@ -158,10 +158,13 @@ fn encrypted_backup_merge_lock_and_restart() {
     assert!(s.accounts.is_empty());
     assert!(s.mutate(|_| Ok(())).is_err());
     assert!(Location::at(dir.path().into()).is_err());
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     assert!(s.accounts.is_empty());
     let mut account = samples().remove(1);
     account.copies = 5;
+    let icon = twinkey_core::icon::CustomIcon::from_bytes(include_bytes!("../assets/twinkey.png"))
+        .unwrap();
+    account.icon.set(Some(icon.clone()));
     s.mutate(|list| {
         list.push(account);
         Ok(())
@@ -184,13 +187,15 @@ fn encrypted_backup_merge_lock_and_restart() {
     .unwrap();
     assert_eq!(s.restore(&backup, password).unwrap(), 1);
     assert_eq!(s.accounts[0].copies, 5);
+    assert!(s.accounts[0].icon.custom.as_ref() == Some(&icon));
     s.lock();
     assert!(s.accounts.is_empty());
     drop(s);
     let mut reopened = start().unwrap();
     assert!(reopened.accounts.is_empty());
     assert!(matches!(reopened.mode, crate::session::Mode::Locked));
-    open_windows_user(&mut reopened);
+    open_password_vault(&mut reopened);
+    assert!(reopened.accounts[0].icon.custom.as_ref() == Some(&icon));
     assert_eq!(
         (
             reopened.accounts[0].issuer.as_str(),
@@ -218,7 +223,7 @@ fn import_uri_list_merges_atomically_and_persists() {
     .unwrap();
     let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
     assert!(session.import_uri_list(&path).is_err());
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let mut existing = Account::from_uri(first).unwrap();
     existing.favorite = true;
     existing.copies = 7;
@@ -232,7 +237,7 @@ fn import_uri_list_merges_atomically_and_persists() {
     assert_eq!(session.import_uri_list(&path).unwrap(), 1);
     assert_eq!(session.import_uri_list(&path).unwrap(), 0);
     session.lock();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     assert_eq!(session.accounts.len(), 2);
     assert_eq!(
         (
@@ -279,7 +284,7 @@ fn import_uri_list_merges_atomically_and_persists() {
 fn webdav_queues_each_successful_import_once_and_keeps_concurrent_additions() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     let config =
         crate::webdav::Config::new("https://example.com/dav", "", "", "test password").unwrap();
     s.configure_webdav(Some(config)).unwrap();
@@ -300,13 +305,13 @@ fn webdav_queues_each_successful_import_once_and_keeps_concurrent_additions() {
     assert_eq!(s.restore_webdav(samples()).unwrap(), 6);
     s.lock();
     assert!(s.next_upload().is_none());
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     assert_eq!(s.next_upload().unwrap().1, batch);
     s.uploaded(batch).unwrap();
     assert!(s.next_upload().is_none());
     s.configure_webdav(None).unwrap();
     s.lock();
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     assert!(s.webdav.is_none());
     assert_eq!(s.accounts.len(), 8);
 }
@@ -319,12 +324,12 @@ fn restore_2faguard_v1_and_reject_damaged_backups() {
     let path = dir.path().join("renamed.backup");
     fs::write(&path, fixture).unwrap();
     let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let password = "示例🔑";
     assert_eq!(session.restore(&path, password).unwrap(), 3);
     assert_eq!(session.restore(&path, password).unwrap(), 0);
     session.lock();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let [sha1, sha256, sha512] = &session.accounts[..] else {
         panic!("expected three accounts")
     };
@@ -363,12 +368,12 @@ fn stratum_encrypted_backup_restores_and_authenticates_before_merge() {
     let path = dir.path().join("renamed.backup");
     fs::write(&path, fixture).unwrap();
     let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let password = "示例🔑";
     assert_eq!(session.restore(&path, password).unwrap(), 3);
     assert_eq!(session.restore(&path, password).unwrap(), 0);
     session.lock();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let [sha256, sha1, sha512] = &session.accounts[..] else {
         panic!("expected three accounts")
     };
@@ -408,13 +413,13 @@ fn twofas_v4_restores_password_protected_and_plaintext_accounts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("renamed.backup");
     let mut session = Session::at(Location::at(dir.path().join("local")).unwrap()).unwrap();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     fs::write(&path, fixture).unwrap();
     let password = "示例🔑";
     assert_eq!(session.restore(&path, password).unwrap(), 2);
     assert_eq!(session.restore(&path, password).unwrap(), 0);
     session.lock();
-    open_windows_user(&mut session);
+    open_password_vault(&mut session);
     let [a, b] = &session.accounts[..] else {
         panic!("expected two accounts")
     };
@@ -475,7 +480,7 @@ fn restore_portable_backup_to_windows_user_preserves_ranking() {
     let mut s = start().unwrap();
     assert!(s.restore(&backup, password).is_err());
     assert!(!s.location.file.exists());
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     assert!(s.restore(&backup, "incorrect").is_err());
     assert!(s.accounts.is_empty());
     assert_eq!(s.restore(&backup, password).unwrap(), items.len());
@@ -483,7 +488,7 @@ fn restore_portable_backup_to_windows_user_preserves_ranking() {
     drop(s);
     let mut reopened = start().unwrap();
     assert!(matches!(reopened.mode, crate::session::Mode::Locked));
-    open_windows_user(&mut reopened);
+    open_password_vault(&mut reopened);
     assert_eq!(
         (reopened.accounts[0].id, reopened.accounts[0].copies),
         (first_id, 9)
@@ -498,16 +503,13 @@ fn new_vault_uses_a_separate_file_and_rejects_retired_formats() {
     fs::write(&previous, old).unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
     assert_eq!(vault::inspect(&s.location.file).unwrap(), LocalFile::New);
-    open_windows_user(&mut s);
+    open_password_vault(&mut s);
     assert_eq!(fs::read(previous).unwrap(), old);
     s.lock();
     for retired in [b"TWINKEY1".as_slice(), old, b"TWINKEY2\x01", b"TWINKEY3\0"] {
         fs::write(&s.location.file, retired).unwrap();
         assert!(vault::inspect(&s.location.file).is_err());
-        assert!(
-            s.finish_unlock(LocalFile::New, Binding::WindowsUser)
-                .is_err()
-        );
+        assert!(s.setup_password().is_err());
         assert_eq!(fs::read(&s.location.file).unwrap(), retired);
     }
 }
@@ -517,11 +519,11 @@ fn hello_vault_requires_its_original_signing_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
     let challenge = [7u8; 32];
-    let signed = |value| Binding::Hello {
+    let signed = |value| HelloProof {
         challenge,
         entropy: zeroize::Zeroizing::new([value; 32]),
     };
-    s.finish_unlock(LocalFile::New, signed(11)).unwrap();
+    s.finish_hello(None, signed(11)).unwrap();
     s.mutate(|list| {
         *list = samples();
         Ok(())
@@ -530,24 +532,27 @@ fn hello_vault_requires_its_original_signing_key() {
     s.lock();
     let format = LocalFile::Hello(challenge);
     assert_eq!(vault::inspect(&s.location.file).unwrap(), format);
-    assert!(s.finish_unlock(format, Binding::WindowsUser).is_err());
-    assert!(s.finish_unlock(format, signed(12)).is_err());
+    assert_eq!(s.begin_unlock().unwrap(), format);
+    assert!(s.setup_password().is_err());
+    assert!(s.unlock_password(LOCAL_PASSWORD, None).is_err());
+    assert!(s.finish_hello(None, signed(11)).is_err());
+    assert!(s.finish_hello(Some(challenge), signed(12)).is_err());
     assert!(s.accounts.is_empty());
-    s.finish_unlock(format, signed(11)).unwrap();
+    s.finish_hello(Some(challenge), signed(11)).unwrap();
     assert_eq!(s.accounts.len(), 6);
 }
 
 #[test]
-fn windows_user_vault_requires_a_confirmed_password_and_rejects_wrong_keys() {
+fn password_vault_unlocks_directly_after_lock_timeout_and_restart() {
+    let password = "123456";
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
-    s.finish_unlock(LocalFile::New, Binding::WindowsUser)
-        .unwrap();
+    s.setup_password().unwrap();
     assert!(s.unlock_password("short", Some("short")).is_err());
-    assert!(s.unlock_password(LOCAL_PASSWORD, Some("mismatch")).is_err());
+    assert!(s.unlock_password(password, Some("mismatch")).is_err());
+    assert!(vault::validate_backup_password(password).is_err());
     assert!(!s.location.file.exists());
-    s.unlock_password(LOCAL_PASSWORD, Some(LOCAL_PASSWORD))
-        .unwrap();
+    s.unlock_password(password, Some(password)).unwrap();
     s.mutate(|list| {
         *list = samples();
         Ok(())
@@ -557,21 +562,40 @@ fn windows_user_vault_requires_a_confirmed_password_and_rejects_wrong_keys() {
     let format = vault::inspect(&s.location.file).unwrap();
     assert!(matches!(format, LocalFile::Password(_)));
     s.lock();
-    s.finish_unlock(format, Binding::WindowsUser).unwrap();
+    assert!(
+        s.finish_hello(
+            None,
+            HelloProof {
+                challenge: [1; 32],
+                entropy: zeroize::Zeroizing::new([2; 32])
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(s.begin_unlock().unwrap(), format);
     assert!(s.mutate(|_| Ok(())).is_err());
     assert!(s.unlock_password("incorrect passphrase", None).is_err());
     assert!(s.accounts.is_empty());
     assert_eq!(fs::read(&s.location.file).unwrap(), sealed);
-    s.unlock_password(LOCAL_PASSWORD, None).unwrap();
+    s.unlock_password(password, None).unwrap();
     assert_eq!(s.accounts.len(), 6);
+    s.active -= std::time::Duration::from_secs(301);
+    assert!(s.idle());
+    s.lock();
+    assert_eq!(s.begin_unlock().unwrap(), format);
+    s.unlock_password(password, None).unwrap();
+    drop(s);
+    let mut reopened = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
+    assert_eq!(reopened.begin_unlock().unwrap(), format);
+    reopened.unlock_password(password, None).unwrap();
+    assert_eq!(reopened.accounts.len(), 6);
 }
 
 #[test]
 fn new_windows_vault_waits_for_password_and_times_out() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Session::at(Location::at(dir.path().into()).unwrap()).unwrap();
-    s.finish_unlock(LocalFile::New, Binding::WindowsUser)
-        .unwrap();
+    s.setup_password().unwrap();
     assert!(!s.location.file.exists());
     s.active -= std::time::Duration::from_secs(301);
     assert!(

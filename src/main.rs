@@ -2,20 +2,39 @@
 
 use nsh_core::element::desktop;
 use nsh_core::prelude::*;
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(windows)]
 use nsh_platform_windows as platform;
 use twinkey_core::account;
 mod design;
+#[path = "../ui/feedback.rs"]
+mod feedback;
 mod logos;
+#[path = "../ui/otp.rs"]
+mod otp;
+#[path = "../ui/password.rs"]
+mod password;
 mod qr;
 mod session;
+#[cfg(windows)]
 mod system_auth;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
 mod ui;
+#[cfg(unix)]
+mod unix_vault;
+#[cfg(windows)]
 mod update_install;
+#[cfg(windows)]
 mod updates;
 mod vault;
-mod webdav;
+use twinkey_core::webdav;
+#[cfg(all(test, windows))]
+#[path = "webdav/tests.rs"]
+mod webdav_tests;
 
 const WINDOW_TITLE: &str = "TwinKey · 双钥";
 const APP_ID: &str = "local.twinkey.desktop";
@@ -23,7 +42,10 @@ const APP_ID: &str = "local.twinkey.desktop";
 #[component]
 fn TwinKey() -> impl IntoElement {
     let mut attributes = nsh_core::desktop::WindowAttributes::default();
-    attributes.frame = Some(nsh_core::desktop::WindowFrameStyle::None);
+    #[cfg(windows)]
+    {
+        attributes.frame = Some(nsh_core::desktop::WindowFrameStyle::None);
+    }
     attributes.maximizable = Some(false);
     desktop::window()
         .id("main")
@@ -33,11 +55,10 @@ fn TwinKey() -> impl IntoElement {
         .content(|| {
             let window = desktop::current_window();
             desktop::on_reopen(move || window.focus());
-            view()
-                .flex_1()
-                .bg(rgb(design::PAPER))
-                .child(ui::title_bar())
-                .child(ui::root())
+            let content = view().flex_1().bg(rgb(design::PAPER));
+            #[cfg(windows)]
+            let content = content.child(ui::title_bar());
+            content.child(ui::root())
         })
 }
 
@@ -47,6 +68,7 @@ fn main() -> impl std::process::Termination {
         platform::AppOptions {
             title: WINDOW_TITLE.into(),
             app_id: APP_ID.into(),
+            #[cfg(not(target_os = "macos"))]
             single_instance: true,
             appearance: platform::Appearance::Light,
             ..Default::default()

@@ -1,12 +1,11 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputPath, [switch]$Android)
+param([Parameter(Mandatory)][string]$OutputPath, [switch]$Android, [string]$Target = 'x86_64-pc-windows-msvc')
 
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot '../../Cargo.toml'
-$target = 'x86_64-pc-windows-msvc'
-$label = 'Windows x64'
+$label = $Target
 if ($Android) {
-    $manifest = Join-Path $PSScriptRoot '../../android/.nsh/rust/Cargo.toml'
+    $manifest = Join-Path $PSScriptRoot '../../android/Cargo.toml'
     $target = 'aarch64-linux-android'
     $label = 'Android'
 }
@@ -15,19 +14,17 @@ if ($LASTEXITCODE -ne 0) { throw "Could not resolve locked dependencies for $tar
 $metadata = ($metadataJson -join "`n") | ConvertFrom-Json -Depth 100
 $packages = @($metadata.packages | Where-Object { $null -ne $_.source } |
     Sort-Object -Property name, version -CaseSensitive -Culture en-US)
-if ($Android) {
-    # NSH generates one workspace with runners for every OS. Include the two
-    # Android dependency trees that the release actually builds.
-    $included = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($abi in @('aarch64-linux-android', 'x86_64-linux-android')) {
-        $tree = & cargo tree --manifest-path $manifest --locked --target $abi -p nsh-app-twinkey-android-rust-android --edges normal,build --prefix none --format '{p}'
-        if ($LASTEXITCODE -ne 0) { throw "Could not read the $abi dependency tree." }
-        foreach ($line in $tree) {
-            if ($line -match '^(\S+) v(\S+)') { [void]$included.Add("$($Matches[1]) $($Matches[2])") }
-        }
+$included = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$platforms = if ($Android) { @('aarch64-linux-android', 'x86_64-linux-android') } else { @($Target) }
+$rootPackage = if ($Android) { 'twinkey-android' } else { 'twinkey' }
+foreach ($abi in $platforms) {
+    $tree = & cargo tree --manifest-path $manifest --locked --target $abi -p $rootPackage --edges normal,build --prefix none --format '{p}'
+    if ($LASTEXITCODE -ne 0) { throw "Could not read the $abi dependency tree." }
+    foreach ($line in $tree) {
+        if ($line -match '^(\S+) v(\S+)') { [void]$included.Add("$($Matches[1]) $($Matches[2])") }
     }
-    $packages = @($packages | Where-Object { $included.Contains("$($_.name) $($_.version)") })
 }
+$packages = @($packages | Where-Object { $included.Contains("$($_.name) $($_.version)") })
 
 # Some crate archives omit the workspace-level license. Only fetch known upstreams,
 # using the exact source revision recorded by Cargo in the published crate.

@@ -5,7 +5,7 @@ use crate::{
 use data_encoding::{BASE64, HEXLOWER};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -97,6 +97,59 @@ pub struct Backup {
     pub pending: Vec<Batch>,
 }
 
+impl Backup {
+    pub fn start(config: Config, accounts: &[Account]) -> Result<Self> {
+        Ok(Self {
+            config,
+            pending: vec![Batch::new(accounts.iter().map(|a| a.id).collect())?],
+        })
+    }
+
+    pub fn track(&mut self, old: &[Account], next: &[Account], enqueue: bool) -> Result<()> {
+        if enqueue {
+            let previous: HashMap<_, _> = old.iter().map(|a| (a.id, &a.icon)).collect();
+            let changed: Vec<_> = next
+                .iter()
+                .filter(|a| previous.get(&a.id).copied() != Some(&a.icon))
+                .map(|a| a.id)
+                .collect();
+            if !changed.is_empty() {
+                self.pending.push(Batch::new(changed)?);
+            }
+        }
+        if next.len() < old.len() {
+            let live: HashSet<_> = next.iter().map(|a| a.id).collect();
+            for batch in &mut self.pending {
+                batch.accounts.retain(|id| live.contains(id));
+            }
+            self.pending.retain(|b| !b.accounts.is_empty());
+        }
+        Ok(())
+    }
+
+    pub fn next(&self, accounts: &[Account]) -> Option<(Config, [u8; 16], Vec<Account>)> {
+        let batch = self.pending.first()?;
+        let ids: HashSet<_> = batch.accounts.iter().copied().collect();
+        Some((
+            self.config.clone(),
+            batch.id,
+            accounts
+                .iter()
+                .filter(|a| ids.contains(&a.id))
+                .cloned()
+                .collect(),
+        ))
+    }
+
+    pub fn acknowledge(&mut self, id: [u8; 16]) -> bool {
+        if self.pending.first().is_some_and(|b| b.id == id) {
+            self.pending.remove(0);
+            return true;
+        }
+        false
+    }
+}
+
 struct Remote<'a> {
     config: &'a Config,
     agent: ureq::Agent,
@@ -104,10 +157,14 @@ struct Remote<'a> {
 
 impl<'a> Remote<'a> {
     fn new(config: &'a Config) -> Self {
+        #[cfg(windows)]
+        let provider = TlsProvider::NativeTls;
+        #[cfg(not(windows))]
+        let provider = TlsProvider::Rustls;
         let mut builder = ureq::Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
+                    .provider(provider)
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
@@ -345,7 +402,9 @@ pub fn restore(config: &Config, cancelled: &AtomicBool) -> Result<Vec<Account>> 
             return Err("账户库已锁定，恢复已取消。".into());
         }
         for a in remote.read_batch(&name, &key)? {
-            if !accounts.iter().any(|b| a.same_token(b)) {
+            if let Some(existing) = accounts.iter_mut().find(|b| a.same_token(b)) {
+                existing.icon.merge(&a.icon);
+            } else {
                 if accounts.len() == vault::MAX_ACCOUNTS {
                     return Err("远端备份的账户数量超过本地上限。".into());
                 }
@@ -357,4 +416,58 @@ pub fn restore(config: &Config, cancelled: &AtomicBool) -> Result<Vec<Account>> 
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    #[test]
+    fn accepts_only_direct_batch_files_and_safe_directory_addresses() {
+        let base = "https://host/dav/";
+        assert!(Config::new(base, "", "", "备份测试123").is_err());
+        let name = "twinkey-0123456789abcdef0123456789abcdef.twinkey";
+        let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
+        for href in [
+            format!("/dav/{name}"),
+            format!("https://other/dav/{name}"),
+            format!("sub/{name}"),
+            "../elsewhere".into(),
+            KEY_FILE.into(),
+        ] {
+            xml.push_str(&format!("<response><href>{href}</href></response>"));
+        }
+        xml.push_str("</multistatus>");
+        assert_eq!(
+            list_backup_files(base, &xml).unwrap(),
+            BTreeSet::from([KEY_FILE.into(), name.into()])
+        );
+        assert!(list_backup_files(base, "<html/>").is_err());
+        for addr in [
+            "https://user:pass@host/dav",
+            "http://example.com",
+            "file:///tmp",
+            "https://host/dav?token=secret",
+        ] {
+            assert!(Config::new(addr, "", "", "1234567890").is_err());
+        }
+    }
+
+    #[test]
+    fn appends_one_backup_directory_to_the_given_service_address() {
+        for (address, expected) in [
+            ("https://host", "https://host/TwinKey/"),
+            ("https://host/dav", "https://host/dav/TwinKey/"),
+            ("https://host/dav/", "https://host/dav/TwinKey/"),
+            ("https://host/dav/TwinKey", "https://host/dav/TwinKey/"),
+            ("https://host/dav/TwinKey/", "https://host/dav/TwinKey/"),
+            (
+                "https://host/user%20files/dav",
+                "https://host/user%20files/dav/TwinKey/",
+            ),
+        ] {
+            assert_eq!(
+                Config::new(address, "", "", "test password")
+                    .unwrap()
+                    .directory,
+                expected
+            );
+        }
+    }
+}

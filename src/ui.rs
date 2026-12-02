@@ -1,12 +1,16 @@
 use crate::{
     account::{Account, Hash, Result},
     design::*,
+    feedback::Toaster,
     logos::{self, Logos},
     qr,
-    session::{self, Mode, Session},
-    system_auth::{self, Binding},
-    updates,
+    session::{Mode, Session},
     vault::{self, LocalFile},
+};
+#[cfg(windows)]
+use crate::{
+    system_auth::{self, Challenge, HelloProof},
+    updates,
 };
 use nsh_core::element::{
     ContextMenuEvent,
@@ -14,15 +18,17 @@ use nsh_core::element::{
     input,
 };
 use nsh_core::prelude::*;
+#[cfg(windows)]
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
     },
     time::{Duration, Instant},
 };
+use twinkey_core::icon::{CustomIcon, ICON_SIDE};
 mod dav;
 
 #[derive(Clone, PartialEq)]
@@ -33,12 +39,14 @@ enum Page {
     Export,
     WebDav,
     Unlock,
+    NewVault,
     Add,
     Edit(u64),
     Delete { id: u64, from_editor: bool },
     Restore(PathBuf),
 }
 
+#[cfg(windows)]
 #[derive(Clone, PartialEq)]
 enum UpdateStatus {
     Unchecked,
@@ -47,7 +55,7 @@ enum UpdateStatus {
     Available(Box<nsh_updater::Available>),
     Installing,
     Installed(String),
-    Failed(String),
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -60,42 +68,62 @@ struct Ui {
     revision: Signal<u64>,
     time: Signal<u64>,
     search: Signal<String>,
-    notice: Signal<String>,
-    expires: Stored<Option<Instant>>,
-    verification: Stored<Option<Receiver<Result<(LocalFile, Binding)>>>>,
+    toaster: Toaster,
+    #[cfg(windows)]
+    verification: Stored<Option<Receiver<Result<(Option<Challenge>, HelloProof)>>>>,
+    #[cfg(windows)]
     verifying: Signal<bool>,
-    auth_message: Signal<String>,
+    #[cfg(windows)]
     update: Signal<UpdateStatus>,
     dav_task: Signal<dav::Task>,
-    dav_message: Signal<String>,
     dav_cancelled: Stored<Arc<AtomicBool>>,
 }
 
 impl Ui {
-    fn begin_unlock(self) {
+    fn show_unlock(self, _prompt_hello: bool) {
+        #[cfg(windows)]
+        if self.verifying.get_untracked() {
+            return;
+        }
+        match self.session.with(Session::begin_unlock) {
+            Ok(LocalFile::New) => self.page.set(Page::NewVault),
+            // Remount even when already here to erase a partial password on lock.
+            Ok(LocalFile::Password(_)) => self.page.update(|page| *page = Page::VaultPassword),
+            #[cfg(windows)]
+            Ok(LocalFile::Hello(challenge)) => {
+                self.page.set(Page::Unlock);
+                if _prompt_hello {
+                    self.begin_hello(Some(challenge));
+                }
+            }
+            Err(error) => {
+                self.page.set(Page::Unlock);
+                self.toaster.show(error);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn begin_hello(self, saved: Option<Challenge>) {
         if self.verifying.get_untracked() || !self.session.with(|s| matches!(s.mode, Mode::Locked))
         {
             return;
         }
-        let path = self.session.with(|s| s.location.file.clone());
         let (tx, rx) = mpsc::channel();
-        self.auth_message.set(String::new());
+        self.toaster.clear();
         let worker = std::thread::Builder::new()
             .name("windows-auth".into())
             .spawn(move || {
-                let result = vault::inspect(&path).and_then(|source| {
-                    system_auth::authenticate(source).map(|binding| (source, binding))
-                });
-                let _ = tx.send(result);
+                let _ = tx.send(system_auth::sign(saved).map(|proof| (saved, proof)));
             });
         if worker.is_err() {
-            self.auth_message
-                .set("无法启动 Windows 身份验证，请重试。".into());
+            self.toaster.show("无法启动 Windows 身份验证，请重试。");
             return;
         }
         self.verification.replace(Some(rx));
         self.verifying.set(true);
     }
+    #[cfg(windows)]
     fn poll_unlock(self) {
         let result = self
             .verification
@@ -107,21 +135,16 @@ impl Ui {
         let Some(result) = result else { return };
         self.verification.replace(None);
         self.verifying.set(false);
-        if self.page.get_untracked() != Page::Unlock {
+        if !matches!(self.page.get_untracked(), Page::Unlock | Page::NewVault) {
             return;
         }
-        match result
-            .and_then(|(source, binding)| self.session.with(|s| s.finish_unlock(source, binding)))
+        match result.and_then(|(saved, proof)| self.session.with(|s| s.finish_hello(saved, proof)))
         {
             Ok(()) => {
-                if self.session.with(|s| matches!(s.mode, Mode::Open(_))) {
-                    self.go(Page::Home);
-                    self.upload_pending();
-                } else {
-                    self.go(Page::VaultPassword);
-                }
+                self.go(Page::Home);
+                self.upload_pending();
             }
-            Err(error) => self.auth_message.set(error),
+            Err(error) => self.toaster.show(error),
         }
     }
     fn touch(self) -> bool {
@@ -137,37 +160,42 @@ impl Ui {
             flag.store(true, Ordering::Relaxed);
             *flag = Arc::default();
         });
-        self.dav_message.set(String::new());
+        #[cfg(windows)]
+        {
+            self.verification.replace(None);
+            self.verifying.set(false);
+        }
         self.session.with(|s| s.lock());
         self.search.set(String::new());
-        self.notice.set(String::new());
-        self.auth_message.set(String::new());
-        self.page.set(Page::Unlock);
+        self.toaster.clear();
+        self.show_unlock(false);
     }
     fn go(self, page: Page) {
         if self.touch()
             && self.session.with(|s| match page {
-                Page::Unlock => matches!(s.mode, Mode::Locked),
+                Page::Unlock | Page::NewVault => matches!(s.mode, Mode::Locked),
                 Page::VaultPassword => matches!(s.mode, Mode::Password(_)),
                 _ => matches!(s.mode, Mode::Open(_)),
             })
         {
-            self.notice.set(String::new());
+            #[cfg(windows)]
             let check_on_open = page == Page::Home
                 && self
                     .update
                     .with_untracked(|s| matches!(s, UpdateStatus::Unchecked));
             self.page.set(page);
+            #[cfg(windows)]
             if check_on_open {
-                self.check_update();
+                self.check_update(false);
             }
         }
     }
-    fn check_update(self) {
+    #[cfg(windows)]
+    fn check_update(self, manual: bool) {
         if !self.update.with_untracked(|s| {
             matches!(
                 s,
-                UpdateStatus::Unchecked | UpdateStatus::Current | UpdateStatus::Failed(_)
+                UpdateStatus::Unchecked | UpdateStatus::Current | UpdateStatus::Failed
             )
         }) {
             return;
@@ -176,16 +204,37 @@ impl Ui {
         // The job belongs to the window so navigating away or locking cannot orphan its status.
         self.owner.run(|| {
             spawn(async move {
-                let status = match blocking(updates::check).await {
-                    Ok(Ok(Some(update))) => UpdateStatus::Available(Box::new(update)),
-                    Ok(Ok(None)) => UpdateStatus::Current,
-                    Ok(Err(error)) => UpdateStatus::Failed(error),
-                    Err(_) => UpdateStatus::Failed("更新检查中断，请重试。".into()),
+                let result = blocking(updates::check)
+                    .await
+                    .unwrap_or_else(|_| Err("更新检查中断，请重试。".into()));
+                let status = match result {
+                    Ok(Some(update)) => {
+                        if self.page.get_untracked() == Page::Home {
+                            self.toaster.show(format!(
+                                "TwinKey {} 可更新，请在「账户库」中查看。",
+                                update.version
+                            ));
+                        }
+                        UpdateStatus::Available(Box::new(update))
+                    }
+                    Ok(None) => {
+                        if manual && self.page.get_untracked() == Page::Vault {
+                            self.toaster.show("已是最新版本。");
+                        }
+                        UpdateStatus::Current
+                    }
+                    Err(error) => {
+                        if manual && self.page.get_untracked() == Page::Vault {
+                            self.toaster.show(error);
+                        }
+                        UpdateStatus::Failed
+                    }
                 };
                 self.update.set(status);
             });
         });
     }
+    #[cfg(windows)]
     fn install_update(self) {
         if !self.touch() || self.page.get_untracked() != Page::Vault {
             return;
@@ -199,19 +248,21 @@ impl Ui {
         self.update.set(UpdateStatus::Installing);
         self.owner.run(|| {
             spawn(async move {
-                let status = match blocking(move || updates::install(&update)).await {
-                    Ok(Ok(())) => UpdateStatus::Installed(version),
-                    Ok(Err(error)) => UpdateStatus::Failed(error),
-                    Err(_) => UpdateStatus::Failed("安装更新中断，请重新检查。".into()),
+                let result = blocking(move || updates::install(&update))
+                    .await
+                    .unwrap_or_else(|_| Err("安装更新中断，请重新检查。".into()));
+                let status = match result {
+                    Ok(()) => UpdateStatus::Installed(version),
+                    Err(error) => {
+                        if matches!(self.page.get_untracked(), Page::Home | Page::Vault) {
+                            self.toaster.show(error);
+                        }
+                        UpdateStatus::Failed
+                    }
                 };
                 self.update.set(status);
             });
         });
-    }
-    fn info(self, message: impl Into<String>) {
-        self.notice.set(message.into());
-        self.expires
-            .replace(Some(Instant::now() + Duration::from_secs(8)));
     }
     fn changed(self) {
         self.revision.update(|r| *r += 1);
@@ -222,11 +273,12 @@ impl Ui {
                 self.changed();
                 self.go(destination);
             }
-            Err(e) => self.info(e),
+            Err(e) => self.toaster.show(e),
         }
     }
 }
 
+#[cfg(windows)]
 pub fn title_bar() -> View {
     let minimize = nsh_core::element::desktop::current_window();
     let close = minimize.clone();
@@ -248,8 +300,8 @@ pub fn title_bar() -> View {
                 .pl(px(18.))
                 .gap(px(7.))
                 .window_drag(true)
-                .child(icon("brand", 18., ACCENT))
-                .child(label("TwinKey", 14., ACCENT_DARK, FontWeight::SEMIBOLD)),
+                .child(brand_icon(18.))
+                .child(label("TwinKey", 14., ACCENT_DARK, FontWeight::NORMAL)),
         )
         .child(clickable(
             button("minimize", PRESSED),
@@ -275,6 +327,7 @@ pub fn root() -> AnyElement {
                 .into_element();
         }
     };
+    #[cfg(windows)]
     crate::update_install::cleanup();
     let logos = Logos::new(session.location.file.with_file_name("icons"));
     let u = Ui {
@@ -284,19 +337,23 @@ pub fn root() -> AnyElement {
         logo_revision: signal(0),
         page: signal(Page::Unlock),
         revision: signal(0),
-        time: signal(session::now()),
+        time: crate::otp::code_clock(),
         search: signal(String::new()),
-        notice: signal(String::new()),
-        expires: stored(None),
+        toaster: Toaster::new(),
+        #[cfg(windows)]
         verification: stored(None),
+        #[cfg(windows)]
         verifying: signal(false),
-        auth_message: signal(String::new()),
+        #[cfg(windows)]
         update: signal(UpdateStatus::Unchecked),
         dav_task: signal(dav::Task::Idle),
-        dav_message: signal(String::new()),
         dav_cancelled: stored(Arc::default()),
     };
-    set_timeout(Duration::from_millis(120), move || u.begin_unlock());
+    set_timeout(Duration::from_millis(120), move || {
+        if u.page.get_untracked() == Page::Unlock {
+            u.show_unlock(true);
+        }
+    });
     // Visible tiles retry after the network returns, even if the list has not changed.
     set_interval(Duration::from_secs(90), move || {
         u.logo_revision.update(|n| *n += 1)
@@ -305,18 +362,19 @@ pub fn root() -> AnyElement {
         if u.logos.with(Logos::poll) {
             u.logo_revision.update(|n| *n += 1);
         }
+        #[cfg(windows)]
         u.poll_unlock();
-        u.time.set(session::now());
         u.session.with(|s| s.clear_clipboard(false));
         if u.session.with(|s| s.idle()) {
             u.lock();
         }
-        if u.expires.with(|v| v.is_some_and(|t| t <= Instant::now())) {
-            u.expires.replace(None);
-            u.notice.set(String::new());
-        }
     });
     on_key("ctrl+l", move |_| {
+        #[cfg(windows)]
+        if u.verifying.get_untracked() {
+            u.lock();
+            return;
+        }
         if u.session.with(|s| !matches!(s.mode, Mode::Locked)) {
             u.lock()
         }
@@ -332,7 +390,8 @@ pub fn root() -> AnyElement {
                 Page::VaultPassword => vault_password_page(u),
                 Page::Export => export_page(u),
                 Page::WebDav => dav::page(u),
-                Page::Unlock => auth(u),
+                Page::Unlock => auth(u, false),
+                Page::NewVault => auth(u, true),
                 Page::Add => editor(u, None),
                 Page::Edit(id) => editor(u, Some(id)),
                 Page::Delete { id, from_editor } => confirm_delete(u, id, from_editor),
@@ -340,39 +399,16 @@ pub fn root() -> AnyElement {
             })
         }))
         .child(when(
-            move || {
-                u.page.get() == Page::Home
-                    && u.update.with(|s| matches!(s, UpdateStatus::Available(_)))
-            },
-            move || {
-                clickable(
-                    row()
-                        .justify_between()
-                        .px(px(19.))
-                        .py(px(9.))
-                        .bg(rgb(TINT))
-                        .hover(|s| s.bg(rgb(PRESSED)))
-                        .child(label("TwinKey 有新版本", 13., INK, FontWeight::MEDIUM))
-                        .child(label("查看更新", 13., ACCENT, FontWeight::SEMIBOLD)),
-                    "查看 TwinKey 更新",
-                    move || u.go(Page::Vault),
-                )
-            },
-        ))
-        .child(when(
-            move || !u.notice.get().is_empty(),
-            move || {
-                row().bg(rgb(TINT)).px(px(19.)).py(px(9.)).child(
-                    text(move || u.notice.get())
-                        .text_size(px(13.))
-                        .text_color(rgb(ACCENT_DARK)),
-                )
-            },
-        ))
-        .child(when(
             move || matches!(u.page.get(), Page::Home | Page::Vault),
             move || footer(u),
         ))
+        .child(u.toaster.host(move || {
+            if matches!(u.page.get(), Page::Home | Page::Vault) {
+                64.
+            } else {
+                16.
+            }
+        }))
         .into_element()
 }
 
@@ -448,6 +484,18 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
             )
             .into_element();
     }
+    let shared = computed(move || {
+        u.revision.get();
+        let query = u.search.get().trim().to_lowercase();
+        u.session.with(|s| {
+            crate::account::shared_period(
+                s.accounts
+                    .iter()
+                    .filter(|a| a.issuer.to_lowercase().contains(&query))
+                    .map(|a| a.period),
+            )
+        })
+    });
     let search = row()
         .flex_1()
         .min_w(px(0.))
@@ -465,6 +513,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .flex_1()
                 .min_w(px(0.))
                 .h(px(34.))
+                .font_family("system-ui")
                 .text_size(px(14.))
                 .text_color(rgb(INK))
                 .placeholder_color(rgb(MUTED))
@@ -489,7 +538,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
             .bg(rgb(ACCENT))
             .hover(|s| s.bg(rgb(ACCENT_DARK)))
             .child(icon("plus", 15., WHITE))
-            .child(label("添加账户", 13., WHITE, FontWeight::SEMIBOLD)),
+            .child(label("添加账户", 13., WHITE, FontWeight::NORMAL)),
         "添加账户",
         move || u.go(Page::Add),
     );
@@ -504,20 +553,26 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .child(search)
                 .child(add),
         )
+        .child(dynamic(move || {
+            shared
+                .get()
+                .map(|period| crate::otp::refresh_bar(u.time, period, ACCENT, LINE))
+        }))
         .child(scroll().flex_1().child(dynamic(move || {
             u.revision.get();
+            let individual = shared.get().is_none();
             let query = u.search.get().trim().to_lowercase();
             let rows = u.session.with(|s| {
                 s.accounts
                     .iter()
                     .filter(|a| a.issuer.to_lowercase().contains(&query))
-                    .map(|a| account_row(u, a))
+                    .map(|a| account_row(u, a, individual))
                     .collect::<Vec<_>>()
             });
             if rows.is_empty() {
                 center()
                     .py(px(47.))
-                    .child(label("没有匹配的服务", 16., MUTED, FontWeight::MEDIUM))
+                    .child(label("没有匹配的服务", 16., MUTED, FontWeight::NORMAL))
             } else {
                 view()
                     .mt(px(8.))
@@ -531,10 +586,14 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
         .into_element()
 }
 
-fn account_row(u: Ui, a: &Account) -> View {
-    let key = logos::brand_key(&a.issuer);
-    let initial = a.issuer.chars().next().unwrap_or('T').to_string();
-    let logo = tile(dynamic(move || {
+fn account_logo(u: Ui, issuer: &str, custom: Option<&CustomIcon>) -> View {
+    if let Some(icon) = custom {
+        let src = nsh_core::element::ImageSrc::rgba(ICON_SIDE, ICON_SIDE, icon.pixels.clone());
+        return tile(nsh_core::element::image(src).w(px(28.)).h(px(28.)));
+    }
+    let key = logos::brand_key(issuer);
+    let initial = issuer.chars().next().unwrap_or('T').to_string();
+    tile(dynamic(move || {
         u.logo_revision.get();
         if let Some(src) = key
             .as_ref()
@@ -547,52 +606,28 @@ fn account_row(u: Ui, a: &Account) -> View {
         } else {
             label(initial.clone(), 19., ACCENT, FontWeight::SEMIBOLD).into_element()
         }
-    }));
+    }))
+}
+
+fn account_row(u: Ui, a: &Account, individual: bool) -> View {
+    let logo = account_logo(u, &a.issuer, a.icon.custom.as_ref());
     let id = a.id;
-    let period = u64::from(a.period);
+    let period = a.period;
     let digits = a.digits;
     let details = view()
         .flex_1()
         .min_w(px(0.))
         .gap(px(2.))
-        .child(label(a.issuer.clone(), 15., INK, FontWeight::SEMIBOLD).number_of_lines(1))
+        .child(label(a.issuer.clone(), 15., INK, FontWeight::NORMAL).number_of_lines(1))
         .child(label(a.name.clone(), 12., MUTED, FontWeight::NORMAL).number_of_lines(1));
     let account = a.clone();
-    let step = computed(move || u.time.get() / period);
-    let number = text(move || {
-        let code = account.code(step.get() * period);
-        let n = code.len() / 2;
-        format!("{} {}", &code[..n], &code[n..])
-    })
-    .font_family("Consolas")
-    .font_weight(FontWeight::SEMIBOLD)
-    .text_color(rgb(INK))
-    .text_size(px(if digits == 8 { 20. } else { 23. }))
-    .number_of_lines(1);
-    let countdown =
-        row()
-            .gap(px(5.))
-            .child(
-                view()
-                    .w(px(26.))
-                    .h(px(3.))
-                    .rounded(px(2.))
-                    .bg(rgb(LINE))
-                    .child(
-                        view()
-                            .h(px(3.))
-                            .rounded(px(2.))
-                            .w(move || {
-                                px(26. * (period - u.time.get() % period) as f32 / period as f32)
-                            })
-                            .bg(rgb(ACCENT)),
-                    ),
-            )
-            .child(
-                text(move || format!("{:02} 秒", period - u.time.get() % period))
-                    .text_color(rgb(MUTED))
-                    .text_size(px(11.)),
-            );
+    let step = computed(move || u.time.get() / u64::from(period));
+    let number = crate::otp::digits(
+        digits,
+        if digits == 8 { 20. } else { 23. },
+        INK,
+        move || account.code(step.get() * u64::from(period)),
+    );
     let favorite = a.favorite;
     clickable(
         row()
@@ -607,7 +642,14 @@ fn account_row(u: Ui, a: &Account) -> View {
             .active(|s| s.bg(rgb(PRESSED)))
             .child(logo)
             .child(details)
-            .child(view().items_end().child(number).child(countdown)),
+            .child(number)
+            .child(individual.then(|| {
+                crate::otp::refresh_bar(u.time, period, ACCENT, LINE)
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(4.))
+                    .w(px(64.))
+            })),
         format!("复制 {} 验证码", a.issuer),
         move || {
             if !u.touch() {
@@ -616,9 +658,9 @@ fn account_row(u: Ui, a: &Account) -> View {
             match u.session.with(|s| s.copy(id)) {
                 Ok(()) => {
                     u.changed();
-                    u.info("已复制验证码");
+                    u.toaster.show("已复制验证码");
                 }
-                Err(e) => u.info(e),
+                Err(e) => u.toaster.show(e),
             }
         },
     )
@@ -691,11 +733,21 @@ fn field<T: AsRef<str> + From<String> + 'static>(
     value: Signal<T>,
     masked: bool,
 ) -> View {
+    input_field(u, title, hint, value, input().masked(masked))
+}
+
+fn input_field<T: AsRef<str> + From<String> + 'static>(
+    u: Ui,
+    title: &'static str,
+    hint: &'static str,
+    value: Signal<T>,
+    control: nsh_core::element::Input,
+) -> View {
     view()
         .gap(px(6.))
-        .child(label(title, 13., INK, FontWeight::SEMIBOLD))
+        .child(label(title, 13., INK, FontWeight::NORMAL))
         .child(
-            input()
+            control
                 .h(px(41.))
                 .px(px(11.))
                 .bg(rgb(WHITE))
@@ -703,6 +755,7 @@ fn field<T: AsRef<str> + From<String> + 'static>(
                 .border_1()
                 .border_color(rgb(FIELD_BORDER))
                 .focus(|s| s.border_color(rgb(ACCENT)))
+                .font_family("system-ui")
                 .text_size(px(14.))
                 .text_color(rgb(INK))
                 .placeholder_color(rgb(MUTED))
@@ -710,7 +763,6 @@ fn field<T: AsRef<str> + From<String> + 'static>(
                 .selection_color(rgb(PRESSED))
                 .placeholder(hint)
                 .label(title)
-                .masked(masked)
                 .auto_correct(false)
                 .max_length(4096)
                 .value(move || value.with(|v| v.as_ref().to_owned()))
@@ -725,24 +777,35 @@ fn note(value: impl Into<String>) -> Text {
     label(value, 13., MUTED, FontWeight::NORMAL)
 }
 
-fn auth(u: Ui) -> AnyElement {
+fn auth(u: Ui, new_vault: bool) -> AnyElement {
     center()
         .flex_1()
         .px(px(28.))
         .gap(px(18.))
-        .child(when(
-            move || !u.auth_message.get().is_empty(),
-            move || {
-                text(move || u.auth_message.get())
-                    .text_color(rgb(MUTED))
-                    .text_size(px(14.))
-            },
-        ))
-        .child(
-            when(move || u.verifying.get(), || note("正在验证 Windows 身份…")).otherwise(
-                move || primary("使用 Windows 验证解锁", move || u.begin_unlock()),
-            ),
-        )
+        .child(dynamic(move || {
+            #[cfg(windows)]
+            if u.verifying.get() {
+                return note("正在验证 Windows Hello…").into_element();
+            }
+            if new_vault {
+                let methods = view()
+                    .w_full()
+                    .gap(px(18.))
+                    .child(label("设置账户库解锁方式", 24., INK, FontWeight::BOLD))
+                    .child(primary("设置账户库密码", move || {
+                        match u.session.with(Session::setup_password) {
+                            Ok(()) => u.go(Page::VaultPassword),
+                            Err(error) => u.toaster.show(error),
+                        }
+                    }));
+                #[cfg(windows)]
+                let methods = methods.child(secondary("使用 Windows Hello", move || {
+                    u.begin_hello(None)
+                }));
+                return methods.into_element();
+            }
+            primary("解锁账户库", move || u.show_unlock(true)).into_element()
+        }))
         .into_element()
 }
 
@@ -755,11 +818,7 @@ fn vault_password_page(u: Ui) -> AnyElement {
             "保存并解锁",
         )
     } else {
-        (
-            "解锁账户库",
-            "Windows 身份已验证，请输入账户库密码。",
-            "解锁",
-        )
+        ("解锁账户库", "请输入此账户库的密码。", "解锁")
     };
     let password = signal(zeroize::Zeroizing::new(String::new()));
     let confirm = signal(zeroize::Zeroizing::new(String::new()));
@@ -778,33 +837,35 @@ fn vault_password_page(u: Ui) -> AnyElement {
                 u.go(Page::Home);
                 u.upload_pending();
             }
-            Err(e) => u.info(e),
+            Err(e) => u.toaster.show(e),
         }
     };
-    on_key("enter", move |_| submit());
+    let (password_input, confirm_input) = crate::password::inputs(setup, submit);
     let mut form = view()
         .px(px(28.))
         .pt(px(54.))
         .gap(px(18.))
         .child(label(title, 26., INK, FontWeight::BOLD))
         .child(note(help))
-        .child(field(
+        .child(input_field(
             u,
             "账户库密码",
-            if setup { "至少 15 个字符" } else { "" },
+            if setup {
+                vault::LOCAL_PASSWORD_HINT
+            } else {
+                ""
+            },
             password,
-            true,
+            password_input,
         ));
-    if setup {
-        form = form.child(field(u, "确认账户库密码", "", confirm, true));
+    if let Some(input) = confirm_input {
+        form = form.child(input_field(u, "确认账户库密码", "", confirm, input));
     }
-    scroll()
-        .flex_1()
-        .child(
-            form.child(primary(action, submit))
-                .child(secondary("取消", move || u.lock())),
-        )
-        .into_element()
+    form = form.child(primary(action, submit));
+    if setup {
+        form = form.child(secondary("返回", move || u.lock()));
+    }
+    scroll().flex_1().child(form).into_element()
 }
 
 fn export_page(u: Ui) -> AnyElement {
@@ -825,11 +886,11 @@ fn export_page(u: Ui) -> AnyElement {
                 return;
             }
             if let Err(error) = password.with_untracked(|p| vault::validate_backup_password(p)) {
-                u.info(error);
+                u.toaster.show(error);
                 return;
             }
             if !password.with_untracked(|p| confirm.with_untracked(|c| p == c)) {
-                u.info("两次输入的备份密码不一致。");
+                u.toaster.show("两次输入的备份密码不一致。");
                 return;
             }
             let Some(path) = rfd::FileDialog::new()
@@ -849,9 +910,9 @@ fn export_page(u: Ui) -> AnyElement {
                     password.set(String::new());
                     confirm.set(String::new());
                     u.go(Page::Vault);
-                    u.info("加密备份已保存");
+                    u.toaster.show("加密备份已保存");
                 }
-                Err(error) => u.info(error),
+                Err(error) => u.toaster.show(error),
             }
         }));
     sheet(u, "导出加密备份", Page::Vault, body)
@@ -886,14 +947,14 @@ fn import_uri_list(u: Ui) {
         return;
     }
     match u.session.with(|s| s.import_uri_list(&path)) {
-        Ok(0) => u.info("文件中的账户都已存在。"),
+        Ok(0) => u.toaster.show("文件中的账户都已存在。"),
         Ok(n) => {
             u.changed();
             u.go(Page::Home);
-            u.info(format!("已导入 {n} 个新账户"));
+            u.toaster.show(format!("已导入 {n} 个新账户"));
             u.upload_pending();
         }
-        Err(e) => u.info(e),
+        Err(e) => u.toaster.show(e),
     }
 }
 
@@ -916,7 +977,7 @@ fn setting_row(
                 view()
                     .flex_1()
                     .gap(px(4.))
-                    .child(label(title, 15., INK, FontWeight::SEMIBOLD))
+                    .child(label(title, 15., INK, FontWeight::NORMAL))
                     .child(note(detail)),
             )
             .child(icon("next", 15., MUTED)),
@@ -925,6 +986,7 @@ fn setting_row(
     )
 }
 
+#[cfg(windows)]
 fn update_card(u: Ui) -> View {
     let card = view()
         .p(px(14.))
@@ -939,15 +1001,12 @@ fn update_card(u: Ui) -> View {
         ));
     let check = move || {
         if u.touch() && u.page.get_untracked() == Page::Vault {
-            u.check_update();
+            u.check_update(true);
         }
     };
     match u.update.get() {
-        UpdateStatus::Unchecked => card.child(secondary("检查更新", check)),
+        UpdateStatus::Unchecked | UpdateStatus::Current => card.child(secondary("检查更新", check)),
         UpdateStatus::Checking => card.child(note("正在检查更新…")),
-        UpdateStatus::Current => card
-            .child(note("已是最新版本。"))
-            .child(secondary("检查更新", check)),
         UpdateStatus::Available(update) => {
             let mut card = card.child(note(format!("可更新至 {}", update.version)));
             if let Some(notes) = update.notes.filter(|s| !s.trim().is_empty()) {
@@ -964,7 +1023,7 @@ fn update_card(u: Ui) -> View {
                     nsh_core::element::desktop::restart();
                 }
             })),
-        UpdateStatus::Failed(error) => card.child(note(error)).child(secondary("重新检查", check)),
+        UpdateStatus::Failed => card.child(secondary("重新检查", check)),
     }
 }
 
@@ -975,7 +1034,7 @@ fn vault_page(u: Ui) -> AnyElement {
         .child(label("备份与恢复", 19., INK, FontWeight::SEMIBOLD))
         .child(setting_row(
             "WebDAV 自动备份",
-            "新增账户时备份，也可从远端恢复。",
+            "新增账户或更换图标时自动备份，可从远端恢复。",
             "restore",
             move || u.go(Page::WebDav),
         ))
@@ -996,7 +1055,9 @@ fn vault_page(u: Ui) -> AnyElement {
             "选择每行一条 TOTP 链接的 .txt 文件。",
             "file",
             move || import_uri_list(u),
-        ))
+        ));
+    #[cfg(windows)]
+    let body = body
         .child(label("软件更新", 19., INK, FontWeight::SEMIBOLD))
         .child(dynamic(move || update_card(u)));
     view()
@@ -1035,12 +1096,12 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
                     password.set(String::new());
                     u.changed();
                     u.go(Page::Home);
-                    u.info(format!("已恢复 {n} 个账户"));
+                    u.toaster.show(format!("已恢复 {n} 个账户"));
                     if n > 0 {
                         u.upload_pending();
                     }
                 }
-                Err(e) => u.info(e),
+                Err(e) => u.toaster.show(e),
             }
         }));
     sheet(u, "恢复加密备份", Page::Vault, body)
@@ -1053,7 +1114,7 @@ fn choice(u: Ui, title: &'static str, index: usize, selected: Signal<usize>) -> 
             .h(px(33.))
             .rounded(px(6.))
             .bg(move || rgb(if selected.get() == index { TINT } else { WHITE }))
-            .child(label(title, 13., ACCENT, FontWeight::SEMIBOLD)),
+            .child(label(title, 13., ACCENT, FontWeight::NORMAL)),
         title,
         move || {
             if u.touch() {
@@ -1152,7 +1213,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                     });
                 match result {
                     Ok(a) => add_account(u, a),
-                    Err(e) => u.info(e),
+                    Err(e) => u.toaster.show(e),
                 }
             }))
     };
@@ -1167,7 +1228,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                 return;
             }
             preview.set(None);
-            u.notice.set(String::new());
+            u.toaster.clear();
             busy.set(true);
             spawn(async move {
                 let result = blocking(move || source.read())
@@ -1182,10 +1243,11 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                         uri.set(String::new());
                         preview.set(Some(account));
                     }
-                    Err(error) => u.info(error),
+                    Err(error) => u.toaster.show(error),
                 }
             });
         };
+        #[cfg(windows)]
         on_key_with(
             "ctrl+v",
             KeyOptions {
@@ -1242,7 +1304,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                         }
                         Err(e) => {
                             preview.set(None);
-                            u.info(e);
+                            u.toaster.show(e);
                         }
                     }
                 })
@@ -1284,7 +1346,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
     sheet(u, "添加账户", Page::Home, body)
 }
 fn edit_existing(u: Ui, id: u64) -> AnyElement {
-    let Some((service, username, favorite, copies, params)) = u.session.with(|s| {
+    let Some((service, username, favorite, copies, params, custom)) = u.session.with(|s| {
         s.accounts.iter().find(|a| a.id == id).map(|a| {
             (
                 a.issuer.clone(),
@@ -1292,6 +1354,7 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                 a.favorite,
                 a.copies,
                 format!("{:?}  ·  {} 位  ·  {} 秒", a.hash, a.digits, a.period),
+                a.icon.custom.clone(),
             )
         })
     }) else {
@@ -1300,8 +1363,62 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
     let issuer = signal(service);
     let name = signal(username);
     let fav = signal(favorite);
+    let custom = signal(custom);
+    let loading = signal(false);
+    let editor = Owner::current();
+    let select_icon = move || {
+        if !u.touch() || loading.get_untracked() {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("选择账户图标")
+            .add_filter("图标图片", &["svg", "png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+        if !u.touch() || u.page.get_untracked() != Page::Edit(id) {
+            return;
+        }
+        loading.set(true);
+        editor.run(|| {
+            spawn(async move {
+                let result = blocking(move || CustomIcon::from_file(&path)).await;
+                loading.set(false);
+                if !u.touch() || u.page.get_untracked() != Page::Edit(id) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(icon)) => custom.set(Some(icon)),
+                    Ok(Err(e)) => u.toaster.show(e),
+                    Err(_) => u.toaster.show("图标读取中断，请重试。"),
+                }
+            })
+        });
+    };
     let body = view()
         .child(note(format!("已复制 {copies} 次   /   {params}")))
+        .child(
+            row()
+                .gap(px(10.))
+                .child(dynamic(move || {
+                    account_logo(u, &issuer.get(), custom.get().as_ref())
+                }))
+                .child(
+                    when(move || loading.get(), || note("正在读取图标…"))
+                        .otherwise(move || secondary("更换图标", select_icon)),
+                )
+                .child(when(
+                    move || custom.with(|icon| icon.is_some()) && !loading.get(),
+                    move || {
+                        secondary("恢复默认图标", move || {
+                            if u.touch() {
+                                custom.set(None);
+                            }
+                        })
+                    },
+                )),
+        )
         .child(field(u, "服务名称", "服务名称", issuer, false))
         .child(field(u, "账户名", "邮箱或用户名", name, false))
         .child(clickable(
@@ -1328,7 +1445,7 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
             },
         ))
         .child(primary("保存更改", move || {
-            if !u.touch() {
+            if loading.get_untracked() || !u.touch() {
                 return;
             }
             let result = u.session.with(|s| {
@@ -1337,10 +1454,15 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                     a.issuer = issuer.get_untracked().trim().into();
                     a.name = name.get_untracked().trim().into();
                     a.favorite = fav.get_untracked();
+                    a.icon.set(custom.get_untracked());
                     a.validate()
                 })
             });
+            let saved = result.is_ok();
             u.commit(result, Page::Home);
+            if saved {
+                u.upload_pending();
+            }
         }))
         .child(secondary("删除账户", move || {
             u.go(Page::Delete {

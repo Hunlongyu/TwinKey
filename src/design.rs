@@ -1,5 +1,6 @@
 use nsh_core::{
     canvas::{LineCap, LineJoin},
+    element::{Image, image},
     prelude::*,
 };
 
@@ -16,14 +17,8 @@ pub const LINE: u32 = 0xdfe4eb;
 pub const WHITE: u32 = 0xffffff;
 
 pub fn label(value: impl Into<String>, size: f32, color: u32, weight: FontWeight) -> Text {
-    let value = value.into();
-    let family = if value.is_ascii() {
-        "Segoe UI"
-    } else {
-        "Microsoft YaHei UI"
-    };
-    text(value)
-        .font_family(family)
+    text(value.into())
+        .font_family("system-ui")
         .text_size(px(size))
         .font_weight(weight)
         .text_color(rgb(color))
@@ -42,23 +37,15 @@ fn mark(size: f32, draw: impl FnOnce(Painter) -> Painter) -> AnyElement {
         .flex_shrink_0()
         .into_element()
 }
+pub fn brand_icon(size: f32) -> Image {
+    let png = data_encoding::BASE64.encode(include_bytes!("../assets/twinkey-title.png"));
+    image(format!("data:image/png;base64,{png}"))
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+}
 pub fn icon(name: &str, size: f32, color: u32) -> AnyElement {
     let path = match name {
-        "brand" => {
-            return mark(size, |p| {
-                // The inner contour runs in reverse to leave the key-shaped check transparent.
-                p.fill_color(rgb(color)).fill_svg(concat!(
-                    "M12 0.9 Q10.6 0.9 3 4.5 Q2.1 5 2.1 6.2 L2.1 9.3 ",
-                    "Q1.8 18 11.5 22.9 Q12 23.2 12.5 22.9 Q22.2 18 21.9 9.3 ",
-                    "L21.9 6.2 Q21.9 5 21 4.5 C17.1 2.4 12.7 0.9 12 0.9 Z ",
-                    "M5.6 12.5 Q5.2 12.1 5.6 11.7 L6.8 10.5 Q7.2 10.1 7.6 10.5 ",
-                    "L10.7 13.5 L17.2 6.9 Q17.6 6.5 18 6.9 L19.4 8.4 ",
-                    "Q19.7 8.7 19.4 9.1 L19 9.5 Q18.8 9.7 18.5 9.5 L18.1 9.1 ",
-                    "L17.2 10 L17.8 10.6 Q18 10.8 17.8 11 L17.2 11.6 ",
-                    "Q17 11.8 16.7 11.6 L16.2 11.1 L10.6 16.8 Q10.2 17.2 9.8 16.8 Z"
-                ))
-            });
-        }
         "plus" => "M12 4v16M4 12h16",
         "minimize" => "M4 12h16",
         "close" => "M5 5l14 14M19 5L5 19",
@@ -103,7 +90,7 @@ pub fn primary(name: &'static str, action: impl Fn() + 'static) -> View {
             .rounded(px(8.))
             .bg(rgb(ACCENT))
             .hover(|s| s.bg(rgb(ACCENT_DARK)))
-            .child(label(name, 14., WHITE, FontWeight::SEMIBOLD)),
+            .child(label(name, 14., WHITE, FontWeight::NORMAL)),
         name,
         action,
     )
@@ -118,7 +105,7 @@ pub fn secondary(name: &'static str, action: impl Fn() + 'static) -> View {
             .border_color(rgb(LINE))
             .bg(rgb(WHITE))
             .hover(|s| s.bg(rgb(TINT)))
-            .child(label(name, 13., INK, FontWeight::MEDIUM)),
+            .child(label(name, 13., INK, FontWeight::NORMAL)),
         name,
         action,
     )

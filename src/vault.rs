@@ -1,5 +1,6 @@
 use crate::account::{Account, Result};
-use crate::system_auth::{self, Binding, Challenge};
+#[cfg(windows)]
+use crate::system_auth::{self, Challenge};
 use crate::webdav;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,19 +11,25 @@ use std::{
 pub(crate) use twinkey_core::vault::*;
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
+const LOCAL_MAGIC: &[u8; 8] = b"TWKUNIX1";
+#[cfg(windows)]
 const LOCAL_MAGIC: &[u8; 8] = b"TWINKEY3";
+#[cfg(windows)]
 const HELLO_BINDING: u8 = 1;
 const PASSWORD_BINDING: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalFile {
     New,
+    #[cfg(windows)]
     Hello(Challenge),
     Password([u8; 16]),
 }
 
-// Every writable format requires a secret in addition to the user's DPAPI credentials.
+// The password format binds the derived key to the current OS credential store.
 pub enum LocalKey {
+    #[cfg(windows)]
     Hello {
         challenge: Challenge,
         entropy: Zeroizing<[u8; 32]>,
@@ -34,27 +41,25 @@ pub enum LocalKey {
 }
 
 impl LocalKey {
-    pub fn from_windows(binding: Binding) -> Option<Self> {
-        match binding {
-            Binding::WindowsUser => None,
-            Binding::Hello { challenge, entropy } => Some(Self::Hello { challenge, entropy }),
-        }
-    }
-
-    pub fn password(password: &str, salt: [u8; 16]) -> Result<Self> {
+    pub fn password(password: &str, salt: [u8; 16], _creating: bool) -> Result<Self> {
         // The parameters are part of the TWINKEY3 format.
         let entropy = argon2id_key(password, &salt, 65_536, 4)?;
+        #[cfg(unix)]
+        let entropy = crate::unix_vault::bind(&salt, &entropy, _creating)?;
         Ok(Self::Password { salt, entropy })
     }
 
     fn entropy(&self) -> &[u8; 32] {
         match self {
-            Self::Hello { entropy, .. } | Self::Password { entropy, .. } => entropy,
+            #[cfg(windows)]
+            Self::Hello { entropy, .. } => entropy,
+            Self::Password { entropy, .. } => entropy,
         }
     }
 
     fn format(&self) -> LocalFile {
         match self {
+            #[cfg(windows)]
             Self::Hello { challenge, .. } => LocalFile::Hello(*challenge),
             Self::Password { salt, .. } => LocalFile::Password(*salt),
         }
@@ -71,6 +76,7 @@ fn read_header(reader: &mut impl Read) -> Result<LocalFile> {
     let mut kind = [0];
     reader.read_exact(&mut kind).map_err(|_| invalid)?;
     match kind[0] {
+        #[cfg(windows)]
         HELLO_BINDING => {
             let mut challenge = Challenge::default();
             reader.read_exact(&mut challenge).map_err(|_| invalid)?;
@@ -112,6 +118,7 @@ pub fn read_local(path: &Path, key: &LocalKey) -> Result<(Vec<Account>, Option<w
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
         return Err("账户库大小无效。".into());
     }
+    #[cfg(windows)]
     let plain = system_auth::protect(&bytes, key.entropy(), false).map_err(|e| {
         if matches!(format, LocalFile::Password(_)) {
             "账户库密码不正确，或 Windows 身份与账户库不匹配，或文件已损坏。".to_owned()
@@ -119,6 +126,8 @@ pub fn read_local(path: &Path, key: &LocalKey) -> Result<(Vec<Account>, Option<w
             e
         }
     })?;
+    #[cfg(unix)]
+    let plain = crate::unix_vault::open(bytes, key.entropy())?;
     let data: LocalBackup<Vec<Account>, Option<webdav::Backup>> =
         serde_json::from_slice(&plain).map_err(|_| "账户库内容无效。")?;
     validate_accounts(&data.accounts)?;
@@ -141,11 +150,15 @@ pub fn write_local(
     if plain.len() as u64 > LIMIT {
         return Err("账户库超过 8 MiB。".into());
     }
+    #[cfg(unix)]
+    let sealed = crate::unix_vault::seal(plain, key.entropy())?;
+    #[cfg(windows)]
     let sealed = system_auth::protect(&plain, key.entropy(), true)?;
     if sealed.len() as u64 > LIMIT {
         return Err("账户库超过 8 MiB。".into());
     }
     let mut bytes = match key {
+        #[cfg(windows)]
         LocalKey::Hello { challenge, .. } => {
             [LOCAL_MAGIC.as_slice(), &[HELLO_BINDING], challenge].concat()
         }
@@ -163,6 +176,12 @@ pub struct Location {
 }
 impl Location {
     pub fn open() -> Result<Self> {
+        #[cfg(unix)]
+        let dir = dirs::data_local_dir()
+            .filter(|p| p.is_absolute())
+            .ok_or("无法确定用户数据目录。")?
+            .join("TwinKey");
+        #[cfg(windows)]
         let dir = PathBuf::from(
             std::env::var_os("LOCALAPPDATA").ok_or("无法确定 Windows 本地数据目录。")?,
         )
@@ -170,6 +189,16 @@ impl Location {
         Self::at(dir)
     }
     pub(crate) fn at(dir: PathBuf) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|_| "无法创建私有数据目录。")?;
+        }
+        #[cfg(windows)]
         fs::create_dir_all(&dir).map_err(|_| "无法打开本地数据目录。")?;
         let lock = File::options()
             .create(true)

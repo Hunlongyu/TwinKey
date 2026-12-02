@@ -1,18 +1,32 @@
 [package]
 name = "twinkey-android"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 publish = false
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [workspace]
 
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
 [dependencies]
-nsh-core = "=0.7.2"
+nsh-core = "=0.8.0"
 twinkey-core = { path = "../core" }
 ring = "0.17"
 zeroize = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "=0.7.2", default-features = false }
+nsh-base = { version = "=0.8.0", default-features = false }
+nsh-platform-android = { version = "=0.8.0", default-features = false }
 ndk-context = "0.1"
+jni-verifier = { package = "jni", version = "0.22", default-features = false }
+rustls-platform-verifier = { version = "0.7", default-features = false }

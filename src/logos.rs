@@ -1,5 +1,4 @@
 use nsh_core::element::ImageSrc;
-use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -9,13 +8,13 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
+use twinkey_core::icon::{ICON_SIDE as SIDE, render_svg as render};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const API: &str = "https://api.iconify.design";
 const WEEK: Duration = Duration::from_secs(7 * 86400);
 const RETRY: Duration = Duration::from_secs(90);
 const LIMIT: usize = 512 * 1024;
-const SIDE: u32 = 96;
 
 // Only keys present in the public catalog can become part of a network request.
 pub fn brand_key(issuer: &str) -> Option<String> {
@@ -101,7 +100,11 @@ impl Logos {
                 let agent = ureq::Agent::config_builder()
                     .tls_config(
                         TlsConfig::builder()
-                            .provider(TlsProvider::NativeTls)
+                            .provider(if cfg!(windows) {
+                                TlsProvider::NativeTls
+                            } else {
+                                TlsProvider::Rustls
+                            })
                             .root_certs(RootCerts::PlatformVerifier)
                             .build(),
                     )
@@ -272,34 +275,6 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         .limit(LIMIT as u64)
         .read_to_vec()
         .ok()
-}
-
-fn render(svg: &[u8]) -> Option<(Vec<u8>, bool)> {
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
-        },
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(std::str::from_utf8(svg).ok()?, &options).ok()?;
-    let (w, h) = (tree.size().width(), tree.size().height());
-    let side = SIDE as f32;
-    let scale = side / w.max(h);
-    let transform = tiny_skia::Transform::from_row(
-        scale,
-        0.,
-        0.,
-        scale,
-        (side - w * scale) / 2.,
-        (side - h * scale) / 2.,
-    );
-    let mut pixmap = tiny_skia::Pixmap::new(SIDE, SIDE)?;
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    if !pixmap.pixels().iter().any(|p| p.alpha() > 0) {
-        return None;
-    }
-    Some((pixmap.take_demultiplied(), w > 2.3 * h))
 }
 
 fn load(dir: &Path, key: &str, catalogs: &mut [Catalog], agent: &ureq::Agent) -> Option<Vec<u8>> {

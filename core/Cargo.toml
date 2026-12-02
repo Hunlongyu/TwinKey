@@ -17,3 +17,11 @@ tempfile = "3"
 zeroize = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rqrr = { version = "0.10", default-features = false, features = ["img"] }
+resvg = { version = "0.48.1", default-features = false }
+roxmltree = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }

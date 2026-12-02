@@ -1,3 +1,4 @@
+use crate::icon::AccountIcon;
 use data_encoding::BASE32_NOPAD;
 use percent_encoding::percent_decode_str;
 use ring::{
@@ -38,6 +39,9 @@ pub struct Account {
     pub period: u32,
     pub copies: u64,
     pub favorite: bool,
+    #[serde(default, skip_serializing_if = "AccountIcon::is_default")]
+    #[zeroize(skip)]
+    pub icon: AccountIcon,
 }
 
 pub fn fresh_id() -> Result<u64> {
@@ -72,6 +76,7 @@ impl Account {
             period,
             copies: 0,
             favorite: false,
+            icon: AccountIcon::default(),
         };
         account.validate()?;
         Ok(account)
@@ -154,6 +159,25 @@ impl Account {
             && self.hash == other.hash
             && self.digits == other.digits
             && self.period == other.period
+    }
+}
+
+pub fn shared_period(mut periods: impl Iterator<Item = u32>) -> Option<u32> {
+    let first = periods.next()?;
+    periods.all(|p| p == first).then_some(first)
+}
+
+#[cfg(test)]
+#[test]
+fn countdown_only_groups_equal_periods() {
+    for (periods, expected) in [
+        (&[][..], None),
+        (&[30][..], Some(30)),
+        (&[30, 30][..], Some(30)),
+        (&[30, 60][..], None),
+        (&[60, 60][..], Some(60)),
+    ] {
+        assert_eq!(shared_period(periods.iter().copied()), expected);
     }
 }
 
