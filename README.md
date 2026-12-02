@@ -1,6 +1,6 @@
 # TwinKey · 双钥
 
-TwinKey 是 Windows 和 Android 双因素验证器。在本机保存账户密钥、离线生成 TOTP 验证码。两端共用验证码算法和加密备份格式，可用同一份备份换机。
+TwinKey 是适用于 Windows、macOS、Linux 和 Android 的双因素验证器。在本机保存账户密钥、离线生成 TOTP 验证码。各平台共用验证码算法、自定义图标和加密备份格式。
 
 [Android 下载与架构选择](#android-安装与迁移) · [下载 Windows x64 便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip) · [所有版本](https://github.com/Hunlongyu/TwinKey/releases) · [功能与待办](TODO.md)
 
@@ -16,6 +16,14 @@ Android 8.0 及以上按处理器选择安装包。大多数 64 位手机用 `ar
 从 Windows 迁移时，在电脑的「账户库 → 导出加密备份」保存 `.twinkey` 文件，传到手机后点「从备份恢复」，输入**导出时的备份密码**。手机导出的备份也可以在 Windows 恢复。Android 导出的备份密码至少 8 个字符，建议用密码管理器生成长随机密码。
 
 手机的本地账户库使用 AES-256-GCM 加密，解密需要账户库密码和 Android Keystore 中的设备密钥。应用进入后台或闲置 5 分钟会锁定。卸载或清除应用数据会移除本地库和设备密钥，换机前请先导出加密备份。也可在「账户库 → WebDAV 自动备份」设置自动上传，或选择「恢复账户」读取另一台设备的备份。
+
+## macOS 和 Linux 安装
+
+从对应版本的下载表选择处理器架构。macOS 14 及以上使用 DMG，M 系列芯片选择 Apple Silicon，Intel Mac 选择 Intel X64。打开镜像后将 TwinKey 拖到「应用程序」。当前构建使用临时签名，未进行 Developer ID 公证。
+
+Linux 桌面版使用 GTK 4.14 或更高版本，提供在 Ubuntu 24.04 上原生构建的 Debian 包。Intel/AMD 64 位选择 x64，ARM 64 位选择 ARM64，例如运行 `sudo apt install ./TwinKey-linux-x64.deb`。文件选择使用桌面门户，账户库需要已解锁的 Secret Service（例如 GNOME Keyring）。
+
+首次启动时设置账户库密码。TwinKey 通过 Argon2id 派生密码密钥，并结合 macOS 登录钥匙串或 Linux Secret Service 内独立保存的随机设备密钥，以 AES-256-GCM 加密本地账户库。数据目录为 macOS 的 `~/Library/Application Support/TwinKey` 或 Linux 的 `$XDG_DATA_HOME/TwinKey`（默认 `~/.local/share/TwinKey`）。换机使用加密备份或 WebDAV 恢复。
 
 ## Windows 下载与首次使用
 
@@ -74,9 +82,9 @@ Windows 和 Android 均按等宽数字显示验证码。当前搜索结果中的
 
 启用 WebDAV 后，登录凭据和独立备份密码随本机账户库加密保存。远端只接收用备份密码加密的账户数据，文件名使用随机编号。验证码始终在本机计算。
 
-在「管理账户 → 更换图标」可选择本地 SVG、PNG、JPEG 或 BMP 图片。预览后点击「保存更改」，也可选择「恢复默认图标」。自定义图标随账户库和 TwinKey 加密备份保存，Windows 和 Android 都可恢复。
+在「管理账户 → 更换图标」可选择本地 SVG、PNG、JPEG 或 BMP 图片。预览后点击「保存更改」，也可选择「恢复默认图标」。自定义图标随账户库和 TwinKey 加密备份保存，各平台都可恢复。
 
-Windows 默认服务图标按需从 Iconify 下载。TwinKey 在本机匹配公开品牌目录，请求只包含目录名或匹配到的图标 ID，图标服务可据此得知所请求的品牌。图标缓存位于 `%LOCALAPPDATA%\TwinKey\icons`。离线且没有缓存时，列表显示服务首字，取码仍可使用。[Iconify API](https://github.com/iconify/api)
+桌面版默认服务图标按需从 Iconify 下载。TwinKey 在本机匹配公开品牌目录，请求只包含目录名或匹配到的图标 ID，图标服务可据此得知所请求的品牌。图标缓存位于 `%LOCALAPPDATA%\TwinKey\icons`。离线且没有缓存时，列表显示服务首字，取码仍可使用。[Iconify API](https://github.com/iconify/api)
 
 品牌图标来自 SVG Logos、Simple Icons 和 Arcticons，各自适用相应许可证和商标规则。Arcticons 由 Donnnno 和社区贡献者提供，采用 CC BY-SA 4.0。[SVG Logos](https://github.com/gilbarbara/logos) · [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md) · [Arcticons](https://github.com/Arcticons-Team/Arcticons)
 
@@ -100,4 +108,10 @@ cargo build --release --locked
 pwsh -NoProfile -File tests/windows-startup.ps1
 ```
 
-GitHub Actions 在推送和拉取请求时运行 Windows 测试并打包。推送与 Cargo 版本一致的正式版标签（例如 `v0.1.1`）后，Actions 会发布便携版 ZIP、`SHA256SUMS.txt` 和供客户端检查更新的 NSH 清单 `latest.json`。[构建记录](https://github.com/Hunlongyu/TwinKey/actions/workflows/windows.yml)
+macOS 在安装 Xcode 命令行工具后使用 `cargo build --release --locked`。Linux 编译需要 GTK 4.14、D-Bus 和 GStreamer 开发包。原生构建、密钥环测试和安装包制作步骤见 [桌面构建工作流](.github/workflows/native-desktop.yml)。
+
+## 发布约定
+
+仅在明确要求发布新版本时创建并推送正式版本标签。普通提交和拉取请求不会触发 Actions 打包。标签必须形如 `vX.Y.Z`，三个数字不能有多余前导零，并与根 Cargo、Android Cargo 和 Android NSH 配置中的版本一致。
+
+版本标签触发 Windows x64 便携包、两个独立签名的 Android APK、Apple Silicon 和 Intel DMG，以及 Linux x64 和 ARM64 Debian 包。全部成功后，Release 说明按系统列出下载按钮和更新日志，附件包含覆盖全部安装包的 `SHA256SUMS.txt` 和 Windows 更新清单 `latest.json`。Android 签名使用仓库的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` Secrets，并校验签名证书指纹。[发布工作流](.github/workflows/windows.yml)

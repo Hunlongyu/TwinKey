@@ -5,3 +5,8 @@ permissions:
 jobs:
   verify:
     uses: ./.github/workflows/native-desktop.yml
+  windows-android:
+    uses: ./.github/workflows/windows-android.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

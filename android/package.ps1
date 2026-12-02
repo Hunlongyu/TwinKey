@@ -1,14 +1,17 @@
 #requires -Version 7.3
 param(
-    [Parameter(Mandatory)][string]$Keystore,
+    [Parameter(Mandatory,ParameterSetName='Signed')][string]$Keystore,
+    [Parameter(Mandatory,ParameterSetName='Unsigned')][switch]$Unsigned,
     [string]$KeyAlias = 'twinkey',
     [string]$Nsh = 'nsh',
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Abi = @('arm64-v8a','x86_64')
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if (!$env:NSH_KEYSTORE_PASSWORD) { throw 'Set NSH_KEYSTORE_PASSWORD before packaging.' }
-$key = (Resolve-Path -LiteralPath $Keystore).Path
+if (!$Unsigned) {
+    if (!$env:NSH_KEYSTORE_PASSWORD) { throw 'Set NSH_KEYSTORE_PASSWORD before signing.' }
+    $key = (Resolve-Path -LiteralPath $Keystore).Path
+}
 $nshBin = Split-Path (Get-Command $Nsh -CommandType Application).Source
 $componentInfo = Join-Path $nshBin '../components/android.json'
 if (Test-Path -LiteralPath $componentInfo) {
@@ -52,7 +55,6 @@ try {
         cargo build --locked --release --target $triple
         $unsigned = "build/$architecture-unsigned.apk"
         $aligned = "build/$architecture-aligned.apk"
-        $apk = ".nsh/out/TwinKey-android-$($meta.version)-$architecture.apk"
         Copy-Item build/base.apk $unsigned
         $zip = [IO.Compression.ZipFile]::Open((Resolve-Path $unsigned), 'Update')
         try {
@@ -67,9 +69,6 @@ try {
             }
         } finally { $zip.Dispose() }
         & "$bt/zipalign.exe" -f -P 16 4 $unsigned $aligned
-        java -jar "$bt/lib/apksigner.jar" sign --ks $key --ks-key-alias $KeyAlias --ks-pass env:NSH_KEYSTORE_PASSWORD --key-pass env:NSH_KEYSTORE_PASSWORD --out $apk $aligned
-        java -jar "$bt/lib/apksigner.jar" verify $apk
-        & "$bt/zipalign.exe" -c -P 16 4 $apk
-        Write-Host "$apk ($((Get-Item $apk).Length) bytes)"
     }
+    if (!$Unsigned) { & ./sign.ps1 -Keystore $key -KeyAlias $KeyAlias -BuildTools $bt -Abi $Abi }
 } finally { Pop-Location }

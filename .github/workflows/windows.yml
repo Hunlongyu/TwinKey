@@ -1,119 +1,52 @@
-name: Windows CI and Release
-
+name: Tagged release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-
 permissions:
   contents: read
-
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  build:
-    name: Test and package Windows x64
-    runs-on: windows-2022
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
-      CARGO_TERM_COLOR: always
+  validate:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: python3 .github/scripts/release-metadata.py --tag "$TAG"
 
-      - name: Install Rust
-        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt
+  desktop:
+    needs: validate
+    uses: ./.github/workflows/native-desktop.yml
 
-      - name: Check formatting
-        run: cargo fmt --check
+  windows-android:
+    needs: validate
+    uses: ./.github/workflows/windows-android.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
 
-      - name: Run tests
-        run: cargo test --locked
-
-      - name: Build release executable
-        run: cargo build --release --locked
-
-      - name: Package executable and third-party notices
-        shell: pwsh
-        run: |
-          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/twinkey-package"
-          $dist = New-Item -ItemType Directory -Path dist
-          Copy-Item -LiteralPath target/release/twinkey.exe -Destination $stage.FullName
-          & ./.github/scripts/third-party-notices.ps1 -OutputPath (Join-Path $stage.FullName 'THIRD-PARTY-NOTICES.txt')
-          $archive = Join-Path $dist.FullName 'TwinKey-windows-x64.zip'
-          Compress-Archive -Path "$($stage.FullName)/*" -DestinationPath $archive
-          python .github/scripts/release-metadata.py dist
-
-      - name: Upload Windows package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: TwinKey-windows-x64
-          path: dist/
-          compression-level: 0
-          if-no-files-found: error
-          overwrite: true
-
-  release:
-    name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
+  publish:
+    needs: [desktop, windows-android]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    concurrency:
-      group: release-${{ github.ref }}
-      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: TwinKey-windows-x64
+          pattern: TwinKey-*
+          merge-multiple: true
           path: dist
-
-      - name: Publish portable ZIP, checksum and update manifest
-        working-directory: dist
-        shell: bash
+      - name: Verify checksums and publish with platform download table
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: |
-          zip=TwinKey-windows-x64.zip
-          sha256sum --check SHA256SUMS.txt
-          python3 ../.github/scripts/release-metadata.py . --tag "$TAG"
-          release_flags=()
-          if [[ ${TAG%%+*} == *-* ]]; then release_flags+=(--prerelease --latest=false); fi
-
-          if ! release=$(gh release view "$TAG" --json assets,isDraft,isPrerelease); then
-            gh release create "$TAG" "$zip" SHA256SUMS.txt latest.json --verify-tag --title "TwinKey $TAG" --generate-notes "${release_flags[@]}"
-            exit
-          fi
-
-          # A retry may find a partially uploaded release. Keep the published ZIP
-          # and its metadata together, even if a later rebuild has different bytes.
-          has_asset() {
-            jq -e --arg name "$1" '.assets | any(.name == $name)' <<< "$release" > /dev/null
-          }
-          if [[ ${#release_flags[@]} != 0 ]] && jq -e '(.isDraft or .isPrerelease) | not' <<< "$release" > /dev/null; then
-            echo "Published prerelease tag $TAG is marked stable" >&2
-            exit 1
-          fi
-          if has_asset "$zip"; then
-            gh release download "$TAG" --pattern "$zip" --clobber
-            python3 ../.github/scripts/release-metadata.py . --tag "$TAG"
-          fi
-          if has_asset SHA256SUMS.txt; then
-            gh release download "$TAG" --pattern SHA256SUMS.txt --dir existing
-            tr -d '\r' < existing/SHA256SUMS.txt | cmp - <(tr -d '\r' < SHA256SUMS.txt)
-          fi
-          if has_asset latest.json; then
-            gh release download "$TAG" --pattern latest.json --dir existing
-            jq -se --slurpfile expected latest.json '. == $expected' existing/latest.json > /dev/null
-          fi
-          for file in "$zip" SHA256SUMS.txt latest.json; do
-            if ! has_asset "$file"; then gh release upload "$TAG" "$file"; fi
-          done
-          if jq -e '.isDraft' <<< "$release" > /dev/null; then
-            gh release edit "$TAG" --draft=false "${release_flags[@]}"
-          fi
+        run: bash .github/scripts/publish-release.sh

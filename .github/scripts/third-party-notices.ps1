@@ -11,7 +11,7 @@ if ($Android) {
 }
 $metadataJson = & cargo metadata --manifest-path $manifest --locked --format-version 1 --filter-platform $target
 if ($LASTEXITCODE -ne 0) { throw "Could not resolve locked dependencies for $target." }
-$metadata = ($metadataJson -join "`n") | ConvertFrom-Json -Depth 100
+$metadata = ($metadataJson -join "`n") | ConvertFrom-Json -Depth 100 -AsHashtable
 $packages = @($metadata.packages | Where-Object { $null -ne $_.source } |
     Sort-Object -Property name, version -CaseSensitive -Culture en-US)
 $included = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -29,6 +29,7 @@ $packages = @($packages | Where-Object { $included.Contains("$($_.name) $($_.ver
 # Some crate archives omit the workspace-level license. Only fetch known upstreams,
 # using the exact source revision recorded by Cargo in the published crate.
 $workspaceLicenses = @{
+    'https://github.com/madsmtm/objc2' = 'LICENSE.md'
     'https://github.com/DoumanAsh/clipboard-win' = 'LICENSE'
     'https://github.com/longbridge/nsh'          = 'LICENSE-APACHE'
     'https://github.com/longbridge/rust-i18n'    = 'LICENSE'
@@ -103,6 +104,11 @@ foreach ($package in $packages) {
         if ($vcs.git.sha1 -cnotmatch '^[0-9a-f]{40}$') { throw "Missing source revision for $($package.name)." }
         $slug = $repo.Substring('https://github.com/'.Length)
         $url = "https://raw.githubusercontent.com/$slug/$($vcs.git.sha1)/$($workspaceLicenses[$repo])"
+        if ($repo -ceq 'https://github.com/madsmtm/objc2') {
+            # Older crates refer to MIT from the workspace notice; also ship the upstream MIT text.
+            $mit = Read-PinnedNotice 'https://raw.githubusercontent.com/madsmtm/objc2/b98d2a3e0f7b7adf83cf12c16e834752f16b0b51/LICENSE-MIT.txt'
+            [void]$output.Append("`n[LICENSE-MIT.txt]`n$mit`n")
+        }
         if ($package.name -ceq 'ratex-font') {
             foreach ($file in @('KaTeX-fonts-NOTICE.txt', 'SIL-OFL-1.1.txt')) {
                 $extra = Read-PinnedNotice "https://raw.githubusercontent.com/$slug/$($vcs.git.sha1)/licenses/$file"
