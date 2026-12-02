@@ -114,4 +114,4 @@ macOS 在安装 Xcode 命令行工具后使用 `cargo build --release --locked`�
 
 仅在明确要求发布新版本时创建并推送正式版本标签。普通提交和拉取请求不会触发 Actions 打包。标签必须形如 `vX.Y.Z`，三个数字不能有多余前导零，并与根 Cargo、Android Cargo 和 Android NSH 配置中的版本一致。
 
-版本标签触发 Windows x64 便携包、两个独立签名的 Android APK、Apple Silicon 和 Intel DMG，以及 Linux x64 和 ARM64 Debian 包。全部成功后，Release 说明按系统列出下载按钮和更新日志，附件包含覆盖全部安装包的 `SHA256SUMS.txt` 和 Windows 更新清单 `latest.json`。Android 签名使用仓库的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` Secrets，并校验签名证书指纹。[发布工作流](.github/workflows/windows.yml)
+版本标签触发 Windows x64 便携包、两个独立签名的 Android APK、Apple Silicon 和 Intel DMG，以及 Linux x64 和 ARM64 Debian 包。全部成功后，Release 说明按系统列出下载按钮和更新日志，附件包含覆盖全部安装包的 `SHA256SUMS.txt` 和 Windows 更新清单 `latest.json`。Android 签名使用仓库的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` Secrets，并校验签名证书指纹。[发布工作流](.github/workflows/release.yml)

@@ -1,10 +1,6 @@
 name: Native Windows and Android packages
 on:
   workflow_call:
-    inputs:
-      android-only:
-        type: boolean
-        default: false
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: true
@@ -14,7 +10,6 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: ${{ !inputs.android-only }}
     runs-on: windows-2022
     env:
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
