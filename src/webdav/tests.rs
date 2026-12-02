@@ -1,5 +1,5 @@
 use super::*;
-use crate::{account::samples, session::Session, system_auth::Binding, vault::Location};
+use crate::{session::Session, system_auth::Binding, tests::samples, vault::Location};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
@@ -130,13 +130,7 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
             }
         }
     });
-    let config = Config::new(
-        &format!("http://{address}/dav"),
-        "user",
-        "pass",
-        "a portable backup password",
-    )
-    .unwrap();
+    let config = Config::new(&format!("http://{address}/dav"), "user", "pass", "test1234").unwrap();
     let dir = tempfile::tempdir().unwrap();
     assert!(restore(&config, &AtomicBool::new(false)).is_err());
     assert!(!store.lock().unwrap().created);
@@ -253,6 +247,7 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
 #[test]
 fn accepts_only_direct_batch_files_and_safe_directory_addresses() {
     let base = "https://host/dav/";
+    assert!(Config::new(base, "", "", "备份测试123").is_err());
     let name = "twinkey-0123456789abcdef0123456789abcdef.twinkey";
     let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
     for href in [

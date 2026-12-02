@@ -1,15 +1,23 @@
 # TwinKey · 双钥
 
-TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密钥、离线生成 TOTP 验证码，用 Windows 身份验证解锁。首页按服务名称搜索，点击账户即可复制当前验证码。
+TwinKey 是 Windows 和 Android 双因素验证器。在本机保存账户密钥、离线生成 TOTP 验证码。两端共用验证码算法和加密备份格式，可用同一份备份换机。
 
-[下载 Windows x64 便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip) · [版本说明](https://github.com/Hunlongyu/TwinKey/releases/latest) · [功能与待办](TODO.md)
+[下载 Android APK](https://github.com/Hunlongyu/TwinKey/releases/download/android-v0.2.1/TwinKey-android-0.2.1.apk) · [下载 Windows x64 便携版](https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip) · [所有版本](https://github.com/Hunlongyu/TwinKey/releases) · [功能与待办](TODO.md)
 
 <p>
   <img src="docs/setup.png" width="250" alt="首次打开的空账户库，可以添加账户或从备份恢复">
   <img src="docs/home.png" width="250" alt="验证码首页，显示示例服务、账户、验证码和剩余秒数">
 </p>
 
-## 下载与首次使用
+## Android 安装与迁移
+
+Android 8.0 及以上的 64 位 ARM 手机和 x86_64 设备可使用同一个 APK。首次打开时设置至少 15 个字符的账户库密码。可以手动添加账户、粘贴 `otpauth://` 链接或从二维码图片导入。点账户复制验证码，点「管理」编辑、收藏或删除。
+
+从 Windows 迁移时，在电脑的「账户库 → 导出加密备份」保存 `.twinkey` 文件，传到手机后点「从备份恢复」，输入**导出时的备份密码**。手机导出的备份也可以在 Windows 恢复。Android 导出的备份密码至少 8 个字符，建议用密码管理器生成长随机密码。
+
+手机的本地账户库使用 AES-256-GCM 加密，解密需要账户库密码和 Android Keystore 中的设备密钥。应用进入后台或闲置 5 分钟会锁定。卸载或清除应用数据会移除本地库和设备密钥，换机前请先导出加密备份。Android 版使用本地文件备份，WebDAV 自动备份目前由 Windows 版提供。
+
+## Windows 下载与首次使用
 
 **从 v0.1.x 升级时，请先用旧程序导出加密备份。** 在旧版进入「账户库 → 导出加密备份」，保存文件和备份密码；再运行 v0.2.0，在首次解锁后选择「从备份恢复」。新版会创建独立的账户库，请在恢复后核对账号和验证码。
 
@@ -19,13 +27,13 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 已有备份也可以在「账户库 → 恢复加密备份」中导入。
 
-## 软件更新
+## Windows 软件更新
 
 每次启动后首次解锁时，TwinKey 会在后台检查 GitHub 上的最新正式版。发现新版时，首页会显示「查看更新」。也可以在「账户库 → 软件更新」手动检查。
 
 点击「下载并安装」后，应用会核对更新包的字节数和 SHA-256，再替换便携程序和随附的第三方许可文件。可以点击「立即重启」，也可以在下次打开 TwinKey 时使用新版。离线时仍可正常取码。
 
-## 日常使用
+## Windows 日常使用
 
 | 操作 | 用法 |
 | --- | --- |
@@ -70,7 +78,9 @@ TwinKey 是 Windows x64 桌面双因素验证器。在电脑上保存账户密�
 
 ## 从源码构建
 
-TwinKey 使用 Rust 和 NSH 的 Win32 后端。在 Windows x64 安装 Rust 的 `x86_64-pc-windows-msvc` 工具链、MSVC C++ 构建工具及 Windows SDK，在仓库根目录运行以下命令。
+Android 构建需要 NSH CLI 0.7.2 及其 Android 组件、JDK、Android SDK Platform 35、Build Tools 和 NDK。安装 Rust 的 `aarch64-linux-android` 和 `x86_64-linux-android` 目标，将 `ANDROID_HOME` 指向 SDK，通过环境变量 `NSH_KEYSTORE_PASSWORD` 提供签名库密码，在 PowerShell 7 中运行 `./android/package.ps1 -Keystore <签名库路径> -KeyAlias <别名>`。
+
+Windows 版使用 NSH 的 Win32 后端。在 Windows x64 安装 Rust 的 `x86_64-pc-windows-msvc` 工具链、MSVC C++ 构建工具及 Windows SDK，在仓库根目录运行以下命令。
 
 ```powershell
 cargo test --locked

@@ -1,4 +1,5 @@
 /target/
+/.nsh/
 *.twinkey
 *.2fabackup
 *.stratum
@@ -7,3 +8,7 @@
 !/tests/fixtures/public-*.2fabackup
 !/tests/fixtures/public-*.stratum
 !/tests/fixtures/public-*.2fas
+
+/android/.nsh/
+/android/target/
+/android/build/

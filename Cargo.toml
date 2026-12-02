@@ -4,24 +4,25 @@ version = "0.2.0"
 edition = "2024"
 publish = false
 
+[workspace]
+members = ["core"]
+resolver = "3"
+
 [dependencies]
+twinkey-core = { path = "core" }
 nsh-core = "=0.7.2"
 nsh-platform-windows = { version = "=0.7.2", default-features = false }
 nsh-updater = "=0.7.2"
 ring = "0.17"
-aegis = { version = "0.9.22", default-features = false, features = ["pure-rust"] }
-argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
 data-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 roxmltree = "0.21"
-percent-encoding = "2"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 zeroize = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-rqrr = { version = "0.10", default-features = false, features = ["img"] }
 clipboard-win = "5"
 resvg = { version = "0.48.1", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }

@@ -66,9 +66,7 @@ impl Config {
         if username.contains(':') || (username.is_empty() && !password.is_empty()) {
             return Err("请填写有效的 WebDAV 用户名。".into());
         }
-        if backup_password.chars().count() < 10 {
-            return Err("备份密码至少需要 10 个字符。".into());
-        }
+        vault::validate_backup_password(backup_password)?;
         Ok(Self {
             directory: url.into(),
             username: username.into(),

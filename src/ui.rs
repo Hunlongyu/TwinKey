@@ -812,14 +812,20 @@ fn export_page(u: Ui) -> AnyElement {
     let confirm = signal(String::new());
     let body = view()
         .child(note("在其他设备恢复这份备份时，需要此密码。"))
-        .child(field(u, "备份密码", "至少 10 个字符", password, true))
+        .child(field(
+            u,
+            "备份密码",
+            vault::BACKUP_PASSWORD_HINT,
+            password,
+            true,
+        ))
         .child(field(u, "确认备份密码", "", confirm, true))
         .child(primary("保存加密备份", move || {
             if !u.touch() {
                 return;
             }
-            if password.with_untracked(|p| p.chars().count() < 10) {
-                u.info("备份密码至少需要 10 个字符。");
+            if let Err(error) = password.with_untracked(|p| vault::validate_backup_password(p)) {
+                u.info(error);
                 return;
             }
             if !password.with_untracked(|p| confirm.with_untracked(|c| p == c)) {

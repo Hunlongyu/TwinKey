@@ -2572,8 +2572,6 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 name = "twinkey"
 version = "0.2.0"
 dependencies = [
- "aegis",
- "argon2",
  "clipboard-win",
  "data-encoding",
  "embed-resource",
@@ -2581,21 +2579,38 @@ dependencies = [
  "nsh-core",
  "nsh-platform-windows",
  "nsh-updater",
- "percent-encoding",
  "resvg",
  "rfd",
  "ring",
  "roxmltree",
- "rqrr",
  "serde",
  "serde_json",
  "tempfile",
+ "twinkey-core",
  "ureq",
  "url",
  "windows",
  "windows-future",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "twinkey-core"
+version = "0.2.1"
+dependencies = [
+ "aegis",
+ "argon2",
+ "data-encoding",
+ "image",
+ "percent-encoding",
+ "ring",
+ "rqrr",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

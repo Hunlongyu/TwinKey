@@ -1,14 +1,33 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputPath)
+param([Parameter(Mandatory)][string]$OutputPath, [switch]$Android)
 
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot '../../Cargo.toml'
 $target = 'x86_64-pc-windows-msvc'
+$label = 'Windows x64'
+if ($Android) {
+    $manifest = Join-Path $PSScriptRoot '../../android/.nsh/rust/Cargo.toml'
+    $target = 'aarch64-linux-android'
+    $label = 'Android'
+}
 $metadataJson = & cargo metadata --manifest-path $manifest --locked --format-version 1 --filter-platform $target
-if ($LASTEXITCODE -ne 0) { throw 'Could not resolve locked Windows dependencies.' }
+if ($LASTEXITCODE -ne 0) { throw "Could not resolve locked dependencies for $target." }
 $metadata = ($metadataJson -join "`n") | ConvertFrom-Json -Depth 100
-$packages = @($metadata.packages | Where-Object { $_.id -ne $metadata.resolve.root } |
+$packages = @($metadata.packages | Where-Object { $null -ne $_.source } |
     Sort-Object -Property name, version -CaseSensitive -Culture en-US)
+if ($Android) {
+    # NSH generates one workspace with runners for every OS. Include the two
+    # Android dependency trees that the release actually builds.
+    $included = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($abi in @('aarch64-linux-android', 'x86_64-linux-android')) {
+        $tree = & cargo tree --manifest-path $manifest --locked --target $abi -p nsh-app-twinkey-android-rust-android --edges normal,build --prefix none --format '{p}'
+        if ($LASTEXITCODE -ne 0) { throw "Could not read the $abi dependency tree." }
+        foreach ($line in $tree) {
+            if ($line -match '^(\S+) v(\S+)') { [void]$included.Add("$($Matches[1]) $($Matches[2])") }
+        }
+    }
+    $packages = @($packages | Where-Object { $included.Contains("$($_.name) $($_.version)") })
+}
 
 # Some crate archives omit the workspace-level license. Only fetch known upstreams,
 # using the exact source revision recorded by Cargo in the published crate.
@@ -18,6 +37,15 @@ $workspaceLicenses = @{
     'https://github.com/longbridge/rust-i18n'    = 'LICENSE'
     'https://github.com/DioxusLabs/taffy'        = 'LICENSE'
     'https://github.com/nicoburns/wuff'          = 'LICENSE'
+    'https://github.com/zakarumych/gpu-descriptor' = 'license/APACHE'
+    'https://github.com/jni-rs/jni-rs' = 'LICENSE-APACHE'
+    'https://github.com/jni-rs/jni-sys' = 'LICENSE-APACHE'
+    'https://github.com/rust-windowing/android-ndk-rs' = 'LICENSE-APACHE'
+    'https://github.com/rust-mobile/ndk' = 'LICENSE-APACHE'
+    'https://github.com/aclysma/profiling' = 'LICENSE-APACHE'
+    'https://github.com/erweixin/RaTeX' = 'LICENSE'
+    'https://github.com/rustls/rustls-platform-verifier' = 'LICENSE-APACHE'
+    'https://github.com/gfx-rs/rspirv' = 'LICENSE'
 }
 $downloaded = @{}
 function Read-PinnedNotice([string]$Url) {
@@ -33,7 +61,7 @@ function Read-PinnedNotice([string]$Url) {
     return $downloaded[$Url]
 }
 
-$output = [Text.StringBuilder]::new("Third-party notices for TwinKey (Windows x64)`n")
+$output = [Text.StringBuilder]::new("Third-party notices for TwinKey ($label)`n")
 [void]$output.Append("Generated from the dependencies resolved by Cargo.lock for $target.`n")
 $scan = [IO.EnumerationOptions]::new()
 $scan.RecurseSubdirectories = $true
@@ -78,6 +106,18 @@ foreach ($package in $packages) {
         if ($vcs.git.sha1 -cnotmatch '^[0-9a-f]{40}$') { throw "Missing source revision for $($package.name)." }
         $slug = $repo.Substring('https://github.com/'.Length)
         $url = "https://raw.githubusercontent.com/$slug/$($vcs.git.sha1)/$($workspaceLicenses[$repo])"
+        if ($package.name -ceq 'ratex-font') {
+            foreach ($file in @('KaTeX-fonts-NOTICE.txt', 'SIL-OFL-1.1.txt')) {
+                $extra = Read-PinnedNotice "https://raw.githubusercontent.com/$slug/$($vcs.git.sha1)/licenses/$file"
+                [void]$output.Append("`n[$file]`n$extra`n")
+            }
+        }
+    } elseif ($package.name -ceq 'cesu8' -and $package.version -ceq '1.1.0') {
+        $notice = Read-PinnedNotice 'https://raw.githubusercontent.com/emk/cesu8-rs/f18962a9de5189f21600b7ff2898845157df4447/COPYRIGHT-RUST.txt'
+        [void]$output.Append("`n$notice`n")
+        $url = 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/Apache-2.0.txt'
+    } elseif ($package.name -ceq 'hexf-parse' -and $package.license -ceq 'CC0-1.0') {
+        $url = 'https://raw.githubusercontent.com/spdx/license-list-data/8a04f0303d95c4f932210b118588c662665bd383/text/CC0-1.0.txt'
     } elseif ($package.name -ceq 'mac' -and $package.version -ceq '0.1.1') {
         # The upstream README names the author and offers MIT/Apache-2.0, with no license file.
         [void]$output.Append("Author: Jonathan Reem`nhttps://github.com/reem/rust-mac/tree/66afc663b68a65633ea165c742b5a9c6734581c2`n")

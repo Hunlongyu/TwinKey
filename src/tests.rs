@@ -1,5 +1,5 @@
 use crate::{
-    account::{Account, Hash, samples, sort_accounts},
+    account::{Account, Hash, sort_accounts},
     session::Session,
     system_auth::Binding,
     vault::{self, LocalFile, Location},
@@ -168,21 +168,21 @@ fn encrypted_backup_merge_lock_and_restart() {
     })
     .unwrap();
     let backup = dir.path().join("archive.twinkey");
-    s.export(&backup, "correct demo passphrase").unwrap();
-    assert!(
-        s.export(&s.location.file, "correct demo passphrase")
-            .is_err()
-    );
+    assert!(s.export(&backup, "备份测试123").is_err());
+    assert!(!backup.exists());
+    let password = "备份测试1234";
+    s.export(&backup, password).unwrap();
+    assert!(s.export(&s.location.file, password).is_err());
     let bytes = fs::read(&backup).unwrap();
     assert!(!bytes.windows(6).any(|v| v == b"Google"));
     assert!(vault::read_backup(&backup, "wrong password").is_err());
-    assert_eq!(s.restore(&backup, "correct demo passphrase").unwrap(), 0);
+    assert_eq!(s.restore(&backup, password).unwrap(), 0);
     s.mutate(|list| {
         list.clear();
         Ok(())
     })
     .unwrap();
-    assert_eq!(s.restore(&backup, "correct demo passphrase").unwrap(), 1);
+    assert_eq!(s.restore(&backup, password).unwrap(), 1);
     assert_eq!(s.accounts[0].copies, 5);
     s.lock();
     assert!(s.accounts.is_empty());
@@ -201,11 +201,7 @@ fn encrypted_backup_merge_lock_and_restart() {
     let mut tampered = bytes;
     *tampered.last_mut().unwrap() ^= 1;
     fs::write(&backup, tampered).unwrap();
-    assert!(
-        reopened
-            .restore(&backup, "correct demo passphrase")
-            .is_err()
-    );
+    assert!(reopened.restore(&backup, password).is_err());
     assert_eq!(reopened.accounts.len(), 1);
 }
 
@@ -584,4 +580,27 @@ fn new_windows_vault_waits_for_password_and_times_out() {
     );
     assert!(matches!(s.mode, crate::session::Mode::Locked));
     assert!(!s.location.file.exists());
+}
+
+pub(crate) fn samples() -> Vec<Account> {
+    ["GitHub", "Google", "Microsoft", "Figma", "Linear", "Notion"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, service)| {
+            let demo_secret =
+                BASE32_NOPAD.encode(format!("TwinKey public example {index}").as_bytes());
+            let name = [
+                "studio-demo",
+                "demo@example.com",
+                "work@example.com",
+                "design@example.com",
+                "demo@studio.example",
+                "team@example.com",
+            ][index];
+            let mut account =
+                Account::manual(service, name, &demo_secret, Hash::SHA1, 6, 30).unwrap();
+            account.favorite = index == 0 || index == 3;
+            account
+        })
+        .collect()
 }

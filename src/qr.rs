@@ -1,10 +1,10 @@
 use crate::account::{Account, Result};
 use clipboard_win::{Clipboard, formats, raw};
-use image::{DynamicImage, GrayImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader};
 use std::{io::Cursor, path::PathBuf};
+use twinkey_core::qr::{limits, scan};
 
 const IMAGE_ERROR: &str = "图片格式无效或超过 4096 × 4096，请裁切二维码后重试。";
-const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 // A packed 4096 × 4096 BGRA screenshot plus its DIB header and palette.
 const CLIPBOARD_LIMIT: usize = 65 * 1024 * 1024;
 
@@ -16,29 +16,11 @@ pub enum Source {
 impl Source {
     pub fn read(self) -> Result<Account> {
         let image = match self {
-            Self::File(path) => {
-                if path.metadata().map_err(|_| "无法读取图片。")?.len() > FILE_LIMIT {
-                    return Err("二维码图片请小于 16 MiB。".into());
-                }
-                let mut reader = ImageReader::open(path)
-                    .map_err(|_| "无法打开图片。")?
-                    .with_guessed_format()
-                    .map_err(|_| IMAGE_ERROR)?;
-                reader.limits(limits());
-                reader.decode().map_err(|_| IMAGE_ERROR)?
-            }
+            Self::File(path) => return twinkey_core::qr::from_file(&path),
             Self::Clipboard => read_clipboard_image()?,
         };
         scan(image)
     }
-}
-
-fn limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(96 * 1024 * 1024);
-    limits
 }
 
 #[derive(Clone, Copy)]
@@ -148,32 +130,10 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     Some(bmp)
 }
 
-fn scan(image: DynamicImage) -> Result<Account> {
-    // A copied PNG can have transparent white space around its black modules.
-    let pixels = if image.color().has_alpha() {
-        let luma_alpha = image.into_luma_alpha8();
-        GrayImage::from_fn(luma_alpha.width(), luma_alpha.height(), |x, y| {
-            let [gray, alpha] = luma_alpha.get_pixel(x, y).0.map(u16::from);
-            image::Luma([((gray * alpha + 255 * (255 - alpha)) / 255) as u8])
-        })
-    } else {
-        image.into_luma8()
-    };
-    let mut image = rqrr::PreparedImage::prepare(pixels);
-    for grid in image.detect_grids() {
-        if let Ok((_, uri)) = grid.decode()
-            && let Ok(account) = Account::from_uri(&uri)
-        {
-            return Ok(account);
-        }
-    }
-    Err("未找到 TOTP 二维码。请裁切到单个清晰的账户二维码后重试。".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgba, RgbaImage};
+    use image::{GrayImage, Rgba, RgbaImage};
 
     #[test]
     fn detects_qr_in_clipboard_screenshot_and_transparent_png() {

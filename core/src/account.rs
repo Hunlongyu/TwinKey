@@ -160,27 +160,3 @@ impl Account {
 pub fn sort_accounts(list: &mut [Account]) {
     list.sort_by_key(|a| std::cmp::Reverse(a.copies));
 }
-
-#[cfg(test)]
-pub fn samples() -> Vec<Account> {
-    ["GitHub", "Google", "Microsoft", "Figma", "Linear", "Notion"]
-        .into_iter()
-        .enumerate()
-        .map(|(index, service)| {
-            let demo_secret =
-                BASE32_NOPAD.encode(format!("TwinKey public example {index}").as_bytes());
-            let name = [
-                "studio-demo",
-                "demo@example.com",
-                "work@example.com",
-                "design@example.com",
-                "demo@studio.example",
-                "team@example.com",
-            ][index];
-            let mut account =
-                Account::manual(service, name, &demo_secret, Hash::SHA1, 6, 30).unwrap();
-            account.favorite = index == 0 || index == 3;
-            account
-        })
-        .collect()
-}

@@ -228,7 +228,13 @@ fn setup(u: Ui) -> View {
             password,
             true,
         ))
-        .child(field(u, "备份密码", "至少 10 个字符", backup, true))
+        .child(field(
+            u,
+            "备份密码",
+            vault::BACKUP_PASSWORD_HINT,
+            backup,
+            true,
+        ))
         .child(when(
             move || mode.get() == 0,
             move || field(u, "确认备份密码", "再次输入备份密码", confirm, true),

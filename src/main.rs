@@ -3,9 +3,8 @@
 use nsh_core::element::desktop;
 use nsh_core::prelude::*;
 use nsh_platform_windows as platform;
-mod account;
+use twinkey_core::account;
 mod design;
-mod external_backup;
 mod logos;
 mod qr;
 mod session;
