@@ -92,7 +92,7 @@ Windows 和 Android 均按等宽数字显示验证码。当前搜索结果中的
 
 Android 构建需要 NSH CLI 0.8.0。安装 CLI 后运行 `nsh component add android` 获取同版本的 Android 运行时。[NSH 0.8.0 下载](https://github.com/longbridge/nsh/releases/tag/v0.8.0)
 
-准备好 JDK、Android SDK Platform 35、Build Tools 和 NDK，安装 Rust 的 `aarch64-linux-android` 和 `x86_64-linux-android` 目标，将 `ANDROID_HOME` 指向 SDK。通过环境变量 `NSH_KEYSTORE_PASSWORD` 提供签名库密码，在 Windows PowerShell 7.3 及以上运行 `./android/package.ps1 -Keystore <签名库路径> -KeyAlias <别名>`。脚本使用精简的 NSH Rust 运行时，在 `android/.nsh/out` 输出两份独立签名的 APK。构建单个架构可追加 `-Abi arm64-v8a` 或 `-Abi x86_64`。
+准备好 JDK 17、Android SDK Platform 35、Build Tools 和 NDK，安装 Rust 的 `aarch64-linux-android` 和 `x86_64-linux-android` 目标，将 `ANDROID_HOME` 指向 SDK。通过环境变量 `NSH_KEYSTORE_PASSWORD` 提供签名库密码，在 Windows PowerShell 7.3 及以上运行 `./android/package.ps1 -Keystore <签名库路径> -KeyAlias <别名>`。脚本使用精简的 NSH Rust 运行时，在 `android/.nsh/out` 输出两份独立签名的 APK。构建单个架构可追加 `-Abi arm64-v8a` 或 `-Abi x86_64`。
 
 Windows 版使用 NSH 的 Win32 后端。在 Windows x64 安装 Rust 的 `x86_64-pc-windows-msvc` 工具链、MSVC C++ 构建工具及 Windows SDK，在仓库根目录运行以下命令。
 

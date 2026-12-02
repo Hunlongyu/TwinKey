@@ -1,6 +1,10 @@
 name: Native Windows and Android packages
 on:
   workflow_call:
+    inputs:
+      android-only:
+        type: boolean
+        default: false
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: true
@@ -10,6 +14,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    if: ${{ !inputs.android-only }}
     runs-on: windows-2022
     env:
       RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
@@ -45,6 +50,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Select the runner's JDK 17
+        shell: pwsh
+        run: |
+          $jdk = $env:JAVA_HOME_17_X64
+          if (!(Test-Path "$jdk/bin/javac.exe")) { throw 'JDK 17 is missing' }
+          "JAVA_HOME=$jdk" >> $env:GITHUB_ENV
+          "$jdk/bin" >> $env:GITHUB_PATH
       - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target aarch64-linux-android,x86_64-linux-android
       - name: Install Android tools and the pinned NSH runtime
         shell: pwsh
