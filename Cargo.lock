@@ -4291,6 +4291,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "twinkey-core",
  "ureq",
  "url",

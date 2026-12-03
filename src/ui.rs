@@ -53,7 +53,7 @@ enum UpdateStatus {
     Checking,
     Current,
     Available(Box<nsh_updater::Available>),
-    Installing,
+    Updating,
     Installed(String),
     Failed,
 }
@@ -75,6 +75,8 @@ struct Ui {
     verifying: Signal<bool>,
     #[cfg(windows)]
     update: Signal<UpdateStatus>,
+    #[cfg(windows)]
+    update_progress: Signal<updates::Progress>,
     dav_task: Signal<dav::Task>,
     dav_cancelled: Stored<Arc<AtomicBool>>,
 }
@@ -245,10 +247,21 @@ impl Ui {
         let version = update.version.clone();
         // Restart from the original path after the installer replaces the running binary.
         nsh_core::restart::remember_program();
-        self.update.set(UpdateStatus::Installing);
+        self.update_progress.set(updates::Progress::Connecting);
+        self.update.set(UpdateStatus::Updating);
         self.owner.run(|| {
             spawn(async move {
-                let result = blocking(move || updates::install(&update))
+                // Keep only the latest sample if the download outpaces rendering.
+                let (tx, mut rx) = tokio::sync::watch::channel(updates::Progress::Connecting);
+                let job = blocking(move || {
+                    updates::install(&update, |progress| {
+                        let _ = tx.send(progress);
+                    })
+                });
+                while rx.changed().await.is_ok() {
+                    self.update_progress.set(*rx.borrow_and_update());
+                }
+                let result = job
                     .await
                     .unwrap_or_else(|_| Err("安装更新中断，请重新检查。".into()));
                 let status = match result {
@@ -346,6 +359,8 @@ pub fn root() -> AnyElement {
         verifying: signal(false),
         #[cfg(windows)]
         update: signal(UpdateStatus::Unchecked),
+        #[cfg(windows)]
+        update_progress: signal(updates::Progress::Connecting),
         dav_task: signal(dav::Task::Idle),
         dav_cancelled: stored(Arc::default()),
     };
@@ -987,6 +1002,43 @@ fn setting_row(
 }
 
 #[cfg(windows)]
+fn update_progress(progress: Signal<updates::Progress>) -> View {
+    use updates::Progress;
+    const MIB: f64 = 1024. * 1024.;
+    view()
+        .gap(px(6.))
+        .child(dynamic(move || {
+            let line = row();
+            match progress.get() {
+                Progress::Connecting => line.child(note("正在连接下载服务器…")),
+                Progress::Downloading { received, total } => line
+                    .child(note(format!("正在下载 {}%", received * 100 / total)))
+                    .child(view().flex_1())
+                    .child(note(format!(
+                        "{:.2} / {:.2} MiB",
+                        received as f64 / MIB,
+                        total as f64 / MIB
+                    ))),
+                Progress::Verifying => line.child(note("正在校验更新包…")),
+                Progress::Installing => line.child(note("正在安装更新…")),
+            }
+        }))
+        .child(
+            nsh_base::progress()
+                .accessibility_label("更新包下载进度")
+                .value(move || match progress.get() {
+                    Progress::Connecting => 0.,
+                    Progress::Downloading { received, total } => {
+                        received as f32 / total as f32 * 100.
+                    }
+                    Progress::Verifying | Progress::Installing => 100.,
+                })
+                .track_style(|s| s.h(px(5.)).rounded_full().overflow_hidden().bg(rgb(LINE)))
+                .indicator_style(|s| s.h_full().rounded_full().bg(rgb(ACCENT))),
+        )
+}
+
+#[cfg(windows)]
 fn update_card(u: Ui) -> View {
     let card = view()
         .p(px(14.))
@@ -1014,7 +1066,7 @@ fn update_card(u: Ui) -> View {
             }
             card.child(primary("下载并安装", move || u.install_update()))
         }
-        UpdateStatus::Installing => card.child(note("正在下载、校验并安装更新…")),
+        UpdateStatus::Updating => card.child(update_progress(u.update_progress)),
         UpdateStatus::Installed(version) => card
             .child(note(format!("已安装 {version}，下次启动生效。")))
             .child(secondary("立即重启", move || {

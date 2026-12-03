@@ -92,44 +92,71 @@ fn offer(source: &Config, bytes: &[u8]) -> Result<Option<Available>> {
     Ok(found)
 }
 
-pub fn install(update: &Available) -> Result<()> {
-    let archive = download(update)?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Connecting,
+    Downloading { received: u64, total: u64 },
+    Verifying,
+    Installing,
+}
+
+pub fn install(update: &Available, mut report: impl FnMut(Progress)) -> Result<()> {
+    let archive = download(update, &mut report)?;
+    report(Progress::Installing);
     update_install::install(archive)
 }
 
-fn download(update: &Available) -> Result<File> {
+fn download(update: &Available, report: impl FnMut(Progress)) -> Result<File> {
     let agent = client(Duration::from_secs(600));
     let mut response = agent
         .get(&update.url)
         .call()
         .map_err(|_| "下载更新失败，请检查网络后重试。")?;
     let mut archive = tempfile::tempfile().map_err(|_| "无法创建更新包临时文件。")?;
-    verify_copy(response.body_mut().as_reader(), &mut archive, update)?;
+    verify_copy(
+        response.body_mut().as_reader(),
+        &mut archive,
+        update,
+        report,
+    )?;
     archive.rewind().map_err(|_| "无法读取已校验的更新包。")?;
     Ok(archive)
 }
 
-fn verify_copy(mut input: impl Read, mut output: impl Write, update: &Available) -> Result<()> {
+fn verify_copy(
+    mut input: impl Read,
+    mut output: impl Write,
+    update: &Available,
+    mut report: impl FnMut(Progress),
+) -> Result<()> {
     let digest = update.sha256.as_deref().ok_or("缺少更新包校验值。")?;
     let size = update
         .size
         .filter(|n| (1..=MAX_ARCHIVE_BYTES).contains(n))
         .ok_or("更新包大小无效。")?;
     let mut download = Download::new(digest, Some(size));
+    let mut received = 0;
     let mut chunk = [0u8; 32 * 1024];
     loop {
+        report(Progress::Downloading {
+            received,
+            total: size,
+        });
         let n = input
             .read(&mut chunk)
             .map_err(|_| "更新包下载中断，请重试。")?;
         if n == 0 {
             break;
         }
-        download
+        received = download
             .update(&chunk[..n])
             .map_err(|_| "下载内容超过更新清单声明的大小。")?;
         output
             .write_all(&chunk[..n])
             .map_err(|_| "无法写入更新包，请检查可用磁盘空间。")?;
+    }
+    if received == size {
+        report(Progress::Verifying);
     }
     download
         .finish()
@@ -193,11 +220,42 @@ mod tests {
     fn accepts_only_the_complete_verified_download() {
         let update = read_offer(manifest("1.2.1")).unwrap().unwrap();
         let mut out = Vec::new();
-        verify_copy(&b"ready"[..], &mut out, &update).unwrap();
+        verify_copy(&b"ready"[..], &mut out, &update, |_| {}).unwrap();
         assert_eq!(out, b"ready");
         for bytes in [&b"oops!"[..], b"cut", b"longer"] {
-            assert!(verify_copy(bytes, Vec::new(), &update).is_err());
+            assert!(verify_copy(bytes, Vec::new(), &update, |_| {}).is_err());
         }
+    }
+
+    #[test]
+    fn progress_counts_only_written_bytes_before_verification() {
+        let update = read_offer(manifest("1.2.1")).unwrap().unwrap();
+        let mut events = Vec::new();
+        let input = (&b"re"[..]).chain(&b"ady"[..]);
+        verify_copy(input, Vec::new(), &update, |p| events.push(p)).unwrap();
+        let downloaded = |received| Progress::Downloading { received, total: 5 };
+        assert_eq!(
+            events,
+            [
+                downloaded(0),
+                downloaded(2),
+                downloaded(5),
+                Progress::Verifying
+            ]
+        );
+
+        events.clear();
+        assert!(verify_copy(&b"cut"[..], Vec::new(), &update, |p| events.push(p)).is_err());
+        assert_eq!(events, [downloaded(0), downloaded(3)]);
+
+        events.clear();
+        let mut full_disk = [0u8; 0];
+        assert!(
+            verify_copy(&b"ready"[..], &mut full_disk[..], &update, |p| events
+                .push(p))
+            .is_err()
+        );
+        assert_eq!(events, [downloaded(0)]);
     }
 
     #[test]
@@ -210,7 +268,16 @@ mod tests {
             .unwrap()
             .expect("published Windows update");
         assert_eq!(update.version, env!("CARGO_PKG_VERSION"));
-        let file = download(&update).unwrap();
+        let mut written = 0;
+        let file = download(&update, |progress| {
+            if let Progress::Downloading { received, total } = progress {
+                assert_eq!(Some(total), update.size);
+                assert!((written..=total).contains(&received));
+                written = received;
+            }
+        })
+        .unwrap();
+        assert_eq!(Some(written), update.size);
         let mut zip = zip::ZipArchive::new(file).unwrap();
         assert_eq!(zip.len(), 2);
         assert!(zip.by_name("twinkey.exe").unwrap().size() > 0);
