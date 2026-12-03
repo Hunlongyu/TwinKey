@@ -211,15 +211,19 @@ impl<'a> Remote<'a> {
                 .read_to_vec()
                 .map(|data| Some(Zeroizing::new(data)))
                 .map_err(|_| "备份文件过大或下载中断。".into()),
-            404 => Ok(None),
-            status => Err(status_error(status)),
+            _ if missing_path(&mut response) => Ok(None),
+            status => Err(status_error("读取备份文件", status)),
         }
     }
 
     // A partial PUT never appears in a restore. MOVE with Overwrite: F also arbitrates
     // concurrent initialization on servers that ignore conditional headers on PUT.
     fn create(&self, name: &str, bytes: &[u8]) -> Result<bool> {
-        let staging = format!("twinkey-{}.part", HEXLOWER.encode(&vault::random::<16>()?));
+        // Nutstore excludes .part files from sync. Keep staging outside the .twinkey set.
+        let staging = format!(
+            "twinkey-{}.upload",
+            HEXLOWER.encode(&vault::random::<16>()?)
+        );
         let req = self
             .request("PUT", &staging)?
             .header("If-None-Match", "*")
@@ -234,12 +238,12 @@ impl<'a> Remote<'a> {
                     .and_then(|response| match response.status().as_u16() {
                         201 | 204 => Ok(true),
                         412 => Ok(false),
-                        status => Err(status_error(status)),
+                        status => Err(status_error("重命名备份文件", status)),
                     })
             }
             // This staging name belongs to another upload.
             Ok(412) => return Err("临时备份文件重名，请重试。".into()),
-            Ok(status) => Err(status_error(status)),
+            Ok(status) => Err(status_error("上传临时文件", status)),
             Err(e) => Err(e),
         };
         if !matches!(result, Ok(true)) {
@@ -260,16 +264,16 @@ impl<'a> Remote<'a> {
             )
         };
         let mut response = propfind()?;
-        if create_directory && response.status() == 404 {
+        if create_directory && missing_path(&mut response) {
             let created = self.send(self.request("MKCOL", "")?, ())?;
             // Another client may have created it since PROPFIND. Verify by listing again.
             match created.status().as_u16() {
                 201 | 405 => response = propfind()?,
-                status => return Err(status_error(status)),
+                status => return Err(status_error("创建备份目录", status)),
             }
         }
         if response.status() != 207 {
-            return Err(status_error(response.status().as_u16()));
+            return Err(status_error("读取备份目录", response.status().as_u16()));
         }
         let xml = response
             .body_mut()
@@ -308,12 +312,37 @@ impl<'a> Remote<'a> {
     }
 }
 
-fn status_error(status: u16) -> String {
+fn missing_path(response: &mut Response<ureq::Body>) -> bool {
+    // Nutstore returns 409 for a file whose parent directory is missing.
+    // Other conflicts must not trigger initialization of a new backup.
+    if response.status() != 409 {
+        return response.status() == 404;
+    }
+    let Ok(xml) = response
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024)
+        .read_to_string()
+    else {
+        return false;
+    };
+    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+        return false;
+    };
+    let error = doc.root_element();
+    error.has_tag_name((DAV, "error"))
+        && error.children().any(|node| {
+            node.has_tag_name("exception")
+                && node.text().map(str::trim) == Some("AncestorsNotFound")
+        })
+}
+
+fn status_error(action: &str, status: u16) -> String {
     match status {
         401 | 403 => "WebDAV 拒绝访问，请检查用户名、密码和目录权限。".into(),
-        404 | 409 => "无法访问 TwinKey 备份目录，请核对 WebDAV 服务地址和目录权限。".into(),
+        404 | 409 => format!("WebDAV {action}失败（HTTP {status}），请核对服务地址和目录权限。"),
         507 => "WebDAV 空间不足。".into(),
-        _ => format!("WebDAV 请求失败（HTTP {status}），请检查目录地址及服务器设置。"),
+        _ => format!("WebDAV {action}失败（HTTP {status}），请检查目录地址及服务器设置。"),
     }
 }
 
@@ -357,7 +386,7 @@ fn list_backup_files(directory: &str, xml: &str) -> Result<BTreeSet<String>> {
                 .and_then(|s| s.parse::<u16>().ok())
                 .ok_or(invalid)?;
             if !(200..300).contains(&code) {
-                return Err(status_error(code));
+                return Err(status_error("读取备份目录", code));
             }
         }
         let batch = name
@@ -426,6 +455,8 @@ mod tests {
         let mut xml = String::from(r#"<multistatus xmlns="DAV:">"#);
         for href in [
             format!("/dav/{name}"),
+            name.replace(".twinkey", ".upload"),
+            name.replace(".twinkey", ".part"),
             format!("https://other/dav/{name}"),
             format!("sub/{name}"),
             "../elsewhere".into(),

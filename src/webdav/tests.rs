@@ -15,6 +15,7 @@ use url::Url;
 #[derive(Default)]
 struct Collection {
     created: bool,
+    missing_parent_exception: Option<&'static str>,
     files: BTreeMap<String, Vec<u8>>,
     drop_next_move: bool,
 }
@@ -58,6 +59,14 @@ impl Collection {
             } else {
                 (201, vec![])
             }
+        } else if !self.created
+            && method == "GET"
+            && let Some(exception) = self.missing_parent_exception
+        {
+            let xml = format!(
+                r#"<d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com"><s:exception>{exception}</s:exception></d:error>"#
+            );
+            (409, xml.into_bytes())
         } else if !self.created {
             (404, vec![])
         } else {
@@ -68,6 +77,7 @@ impl Collection {
                     .map_or((404, vec![]), |v| (200, v.clone())),
                 "PUT" => {
                     assert_eq!(headers["if-none-match"], "*");
+                    assert!(name.ends_with(".upload"));
                     if self.files.contains_key(name) {
                         (412, vec![])
                     } else {
@@ -91,7 +101,7 @@ impl Collection {
                     }
                 }
                 "DELETE" => {
-                    assert!(name.ends_with(".part"));
+                    assert!(name.ends_with(".upload"));
                     self.files.remove(name);
                     (204, vec![])
                 }
@@ -120,8 +130,7 @@ impl Collection {
     }
 }
 
-#[test]
-fn incremental_backup_survives_restart_and_restores_atomically() {
+fn serve_collection() -> (Config, Arc<Mutex<Collection>>, impl FnOnce()) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let store = Arc::new(Mutex::new(Collection::default()));
@@ -134,6 +143,34 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
         }
     });
     let config = Config::new(&format!("http://{address}/dav"), "user", "pass", "test1234").unwrap();
+    (config, store, move || {
+        drop(TcpStream::connect(address).unwrap());
+        server.join().unwrap();
+    })
+}
+
+#[test]
+fn nutstore_missing_parent_allows_initial_backup_but_other_conflicts_do_not() {
+    let (config, store, stop) = serve_collection();
+    let cancelled = AtomicBool::new(false);
+    let items = samples();
+    store.lock().unwrap().missing_parent_exception = Some("Conflict");
+    let error = upload(&config, [1; 16], &items).unwrap_err();
+    assert!(error.contains("读取备份文件") && error.contains("HTTP 409"));
+    assert!(!store.lock().unwrap().created);
+
+    store.lock().unwrap().missing_parent_exception = Some("AncestorsNotFound");
+    assert!(restore(&config, &cancelled).is_err());
+    assert!(!store.lock().unwrap().created);
+    upload(&config, [1; 16], &items).unwrap();
+    assert_eq!(store.lock().unwrap().files.len(), 2);
+    assert_eq!(restore(&config, &cancelled).unwrap().len(), items.len());
+    stop();
+}
+
+#[test]
+fn incremental_backup_survives_restart_and_restores_atomically() {
+    let (config, store, stop) = serve_collection();
     let dir = tempfile::tempdir().unwrap();
     assert!(restore(&config, &AtomicBool::new(false)).is_err());
     assert!(!store.lock().unwrap().created);
@@ -289,6 +326,5 @@ fn incremental_backup_survives_restart_and_restores_atomically() {
             .is_err()
     );
     assert!(empty.accounts.is_empty());
-    drop(TcpStream::connect(address).unwrap());
-    server.join().unwrap();
+    stop();
 }

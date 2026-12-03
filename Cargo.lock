@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "twinkey"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arboard",
  "clipboard-win",
