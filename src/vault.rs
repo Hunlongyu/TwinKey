@@ -8,6 +8,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+use twinkey_core::language::text as tr;
 pub(crate) use twinkey_core::vault::*;
 use zeroize::Zeroizing;
 
@@ -67,7 +68,10 @@ impl LocalKey {
 }
 
 fn read_header(reader: &mut impl Read) -> Result<LocalFile> {
-    let invalid = "本地账户库格式不受支持或文件已损坏。";
+    let invalid = tr(
+        "本地账户库格式不受支持或文件已损坏。",
+        "Unsupported or damaged local vault.",
+    );
     let mut magic = [0u8; 8];
     reader.read_exact(&mut magic).map_err(|_| invalid)?;
     if &magic != LOCAL_MAGIC {
@@ -95,7 +99,7 @@ pub fn inspect(path: &Path) -> Result<LocalFile> {
     match File::open(path) {
         Ok(mut file) => read_header(&mut file),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LocalFile::New),
-        Err(_) => Err("无法读取本地账户库。".into()),
+        Err(_) => Err(tr("无法读取本地账户库。", "Could not read local vault.").into()),
     }
 }
 
@@ -106,30 +110,39 @@ struct LocalBackup<A, W> {
 }
 
 pub fn read_local(path: &Path, key: &LocalKey) -> Result<(Vec<Account>, Option<webdav::Backup>)> {
-    let mut file = File::open(path).map_err(|_| "无法打开本地账户库。")?;
+    let mut file =
+        File::open(path).map_err(|_| tr("无法打开本地账户库。", "Could not open local vault."))?;
     let format = read_header(&mut file)?;
     if format != key.format() {
-        return Err("账户库与本次解锁凭据不匹配。".into());
+        return Err(tr(
+            "账户库与本次解锁凭据不匹配。",
+            "Unlock credentials do not match this vault.",
+        )
+        .into());
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取本地账户库。")?;
+        .map_err(|_| tr("无法读取本地账户库。", "Could not read local vault."))?;
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-        return Err("账户库大小无效。".into());
+        return Err(tr("账户库大小无效。", "Invalid vault size.").into());
     }
     #[cfg(windows)]
     let plain = system_auth::protect(&bytes, key.entropy(), false).map_err(|e| {
         if matches!(format, LocalFile::Password(_)) {
-            "账户库密码不正确，或 Windows 身份与账户库不匹配，或文件已损坏。".to_owned()
+            tr(
+                "账户库密码不正确，或 Windows 身份与账户库不匹配，或文件已损坏。",
+                "Incorrect vault password, Windows identity mismatch or damaged file.",
+            )
+            .to_owned()
         } else {
             e
         }
     })?;
     #[cfg(unix)]
     let plain = crate::unix_vault::open(bytes, key.entropy())?;
-    let data: LocalBackup<Vec<Account>, Option<webdav::Backup>> =
-        serde_json::from_slice(&plain).map_err(|_| "账户库内容无效。")?;
+    let data: LocalBackup<Vec<Account>, Option<webdav::Backup>> = serde_json::from_slice(&plain)
+        .map_err(|_| tr("账户库内容无效。", "Invalid vault contents."))?;
     validate_accounts(&data.accounts)?;
     Ok((data.accounts, data.webdav))
 }
@@ -142,20 +155,25 @@ pub fn write_local(
     new_only: bool,
 ) -> Result<()> {
     if accounts.len() > MAX_ACCOUNTS {
-        return Err("单个账户库最多保存 2000 个账户。".into());
+        return Err(tr(
+            "单个账户库最多保存 2000 个账户。",
+            "A vault can hold up to 2,000 accounts.",
+        )
+        .into());
     }
     let plain = Zeroizing::new(
-        serde_json::to_vec(&LocalBackup { accounts, webdav }).map_err(|_| "账户编码失败。")?,
+        serde_json::to_vec(&LocalBackup { accounts, webdav })
+            .map_err(|_| tr("账户编码失败。", "Could not encode account."))?,
     );
     if plain.len() as u64 > LIMIT {
-        return Err("账户库超过 8 MiB。".into());
+        return Err(tr("账户库超过 8 MiB。", "Vault exceeds 8 MiB.").into());
     }
     #[cfg(unix)]
     let sealed = crate::unix_vault::seal(plain, key.entropy())?;
     #[cfg(windows)]
     let sealed = system_auth::protect(&plain, key.entropy(), true)?;
     if sealed.len() as u64 > LIMIT {
-        return Err("账户库超过 8 MiB。".into());
+        return Err(tr("账户库超过 8 MiB。", "Vault exceeds 8 MiB.").into());
     }
     let mut bytes = match key {
         #[cfg(windows)]
@@ -179,12 +197,16 @@ impl Location {
         #[cfg(unix)]
         let dir = dirs::data_local_dir()
             .filter(|p| p.is_absolute())
-            .ok_or("无法确定用户数据目录。")?
+            .ok_or(tr(
+                "无法确定用户数据目录。",
+                "Could not locate user data directory.",
+            ))?
             .join("TwinKey");
         #[cfg(windows)]
-        let dir = PathBuf::from(
-            std::env::var_os("LOCALAPPDATA").ok_or("无法确定 Windows 本地数据目录。")?,
-        )
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(tr(
+            "无法确定 Windows 本地数据目录。",
+            "Could not locate Windows local data directory.",
+        ))?)
         .join("TwinKey");
         Self::at(dir)
     }
@@ -196,19 +218,33 @@ impl Location {
                 .recursive(true)
                 .mode(0o700)
                 .create(&dir)
-                .map_err(|_| "无法创建私有数据目录。")?;
+                .map_err(|_| {
+                    tr(
+                        "无法创建私有数据目录。",
+                        "Could not create private data directory.",
+                    )
+                })?;
         }
         #[cfg(windows)]
-        fs::create_dir_all(&dir).map_err(|_| "无法打开本地数据目录。")?;
+        fs::create_dir_all(&dir).map_err(|_| {
+            tr(
+                "无法打开本地数据目录。",
+                "Could not open local data directory.",
+            )
+        })?;
         let lock = File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(dir.join("session.lock"))
-            .map_err(|_| "无法打开本地账户库。")?;
-        lock.try_lock()
-            .map_err(|_| "账户库已被占用。请使用已打开的 TwinKey 窗口。")?;
+            .map_err(|_| tr("无法打开本地账户库。", "Could not open local vault."))?;
+        lock.try_lock().map_err(|_| {
+            tr(
+                "账户库已被占用。请使用已打开的 TwinKey 窗口。",
+                "Vault in use. Switch to the open TwinKey window.",
+            )
+        })?;
         Ok(Self {
             file: dir.join("vault-v3.twinkey"),
             _lock: lock,

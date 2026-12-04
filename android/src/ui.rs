@@ -1,3 +1,4 @@
+use twinkey_core::language::text as tr;
 mod account_edit;
 mod dav;
 use crate::{feedback::Toaster, platform, store::Vault};
@@ -44,6 +45,7 @@ enum Pick {
 }
 #[derive(Clone, Copy)]
 struct Ui {
+    english: Signal<bool>,
     owner: Owner,
     path: Stored<PathBuf>,
     vault: Stored<Option<Vault>>,
@@ -197,8 +199,10 @@ impl Ui {
             self.lock();
         }
         self.touch();
-        self.vault
-            .with(|s| f(s.as_mut().ok_or("请先解锁账户库。")?))
+        self.vault.with(|s| {
+            f(s.as_mut()
+                .ok_or(tr("请先解锁账户库。", "Unlock your vault first."))?)
+        })
     }
     fn saved(self, result: Result<usize>, destination: Page) {
         match result {
@@ -207,9 +211,9 @@ impl Ui {
                 self.changed();
                 self.go(destination);
                 self.toaster.show(if n == 0 {
-                    "账户已存在".into()
+                    tr("账户已存在", "Account already exists").into()
                 } else {
-                    format!("已添加 {n} 个账户")
+                    twinkey_core::localized_format!("已添加 {n} 个账户", "Added {n} accounts")
                 });
                 self.upload_pending();
             }
@@ -261,6 +265,10 @@ pub fn root() -> AnyElement {
         Err(e) => return content(panel().child(note(e))),
     };
     let u = Ui {
+        english: signal(twinkey_core::language::load(
+            &path,
+            locale_settings().languages.first().language(),
+        )),
         owner: Owner::current(),
         path: stored(path),
         vault: stored(None),
@@ -318,13 +326,19 @@ pub fn root() -> AnyElement {
                 .justify_between()
                 .bg(rgb(WHITE))
                 .child(label("TwinKey", 21., BLUE, FontWeight::BOLD))
-                .child(dynamic(move || match u.page.get() {
-                    Page::Home => button("账户库", false, move || u.go(Page::Tools)).into_element(),
-                    Page::Locked => view().into_element(),
-                    _ => button("返回", false, move || {
-                        u.back();
-                    })
-                    .into_element(),
+                .child(dynamic(move || {
+                    u.english.get();
+                    match u.page.get() {
+                        Page::Home => {
+                            button(tr("账户库", "Vault"), false, move || u.go(Page::Tools))
+                                .into_element()
+                        }
+                        Page::Locked => language_button(u).into_element(),
+                        _ => button(tr("返回", "Back"), false, move || {
+                            u.back();
+                        })
+                        .into_element(),
+                    }
                 })),
         )
         .child(dynamic(move || {
@@ -333,6 +347,7 @@ pub fn root() -> AnyElement {
                 .map(|period| crate::otp::refresh_bar(u.time, period, BLUE, LINE))
         }))
         .child(dynamic(move || {
+            u.english.get();
             let page = u.page.get();
             u.rev.get();
             untracked(|| match page {
@@ -355,7 +370,9 @@ fn unlock(u: Ui) -> AnyElement {
     let path = u.path.get();
     let new = match path.try_exists() {
         Ok(exists) => !exists,
-        Err(_) => return content(panel().child(note("无法检查账户库。"))),
+        Err(_) => {
+            return content(panel().child(note(tr("无法检查账户库。", "Cannot inspect vault."))));
+        }
     };
     let password = secret();
     let confirm = secret();
@@ -370,7 +387,10 @@ fn unlock(u: Ui) -> AnyElement {
                 return;
             }
             if !confirm.with_untracked(|v| v.as_str() == pass.as_str()) {
-                u.toaster.show("两次输入的账户库密码不一致。");
+                u.toaster.show(tr(
+                    "两次输入的账户库密码不一致。",
+                    "Vault passwords do not match.",
+                ));
                 return;
             }
         }
@@ -401,7 +421,9 @@ fn unlock(u: Ui) -> AnyElement {
                         );
                     }
                     Ok(Err(e)) => u.toaster.show(e),
-                    Err(_) => u.toaster.show("解锁中断，请重试。"),
+                    Err(_) => u
+                        .toaster
+                        .show(tr("解锁中断，请重试。", "Unlock interrupted. Try again.")),
                 }
             })
         });
@@ -410,34 +432,49 @@ fn unlock(u: Ui) -> AnyElement {
     let mut form = panel()
         .child(label(
             if new {
-                "创建账户库"
+                tr("创建账户库", "Create vault")
             } else {
-                "解锁账户库"
+                tr("解锁账户库", "Unlock vault")
             },
             28.,
             INK,
             FontWeight::BOLD,
         ))
         .child(note(if new {
-            "账户保存在此设备。请妥善保存密码，换机时用加密备份恢复。"
+            tr("账户保存在此设备。请妥善保存密码，换机时用加密备份恢复。", "Accounts stay on this device. Keep your password safe and use an encrypted backup to move devices.")
         } else {
-            "请输入此设备的账户库密码。"
+            tr("请输入此设备的账户库密码。", "Enter the vault password for this device.")
         }))
         .child(input_field(
             u,
-            "账户库密码",
-            if new { vault::LOCAL_PASSWORD_HINT } else { "" },
+            tr("账户库密码", "Vault password"),
+            if new { tr(vault::LOCAL_PASSWORD_HINT, "At least 6 characters") } else { "" },
             password,
             password_input,
         ));
     if let Some(input) = confirm_input {
-        form = form.child(input_field(u, "确认账户库密码", "", confirm, input));
+        form = form.child(input_field(
+            u,
+            tr("确认账户库密码", "Confirm vault password"),
+            "",
+            confirm,
+            input,
+        ));
     }
     content(form.child(dynamic(move || {
         if u.busy.get() {
-            note("正在解锁…").into_element()
+            note(tr("正在解锁…", "Unlocking…")).into_element()
         } else {
-            button(if new { "创建并解锁" } else { "解锁" }, true, submit).into_element()
+            button(
+                if new {
+                    tr("创建并解锁", "Create and unlock")
+                } else {
+                    tr("解锁", "Unlock")
+                },
+                true,
+                submit,
+            )
+            .into_element()
         }
     })))
 }
@@ -450,142 +487,170 @@ fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
     let body = panel().child(
         row()
             .justify_between()
-            .child(label("验证码", 28., INK, FontWeight::BOLD))
-            .child(button("添加账户", true, move || u.go(Page::Add))),
+            .child(label(tr("验证码", "Codes"), 28., INK, FontWeight::BOLD))
+            .child(button(tr("添加账户", "Add account"), true, move || {
+                u.go(Page::Add)
+            })),
     );
     if u.vault
         .with(|v| v.as_ref().is_none_or(|v| v.accounts.is_empty()))
     {
         return content(
-            body.child(note("账户库为空。可以添加验证器密钥，也可以恢复已有备份。"))
-                .child(button("从备份恢复", false, move || {
-                    u.choose(Pick::Backup)
-                })),
+            body.child(note(tr(
+                "账户库为空。可以添加验证器密钥，也可以恢复已有备份。",
+                "Your vault is empty. Add an authenticator key or restore a backup.",
+            )))
+            .child(button(
+                tr("从备份恢复", "Restore from backup"),
+                false,
+                move || u.choose(Pick::Backup),
+            )),
         );
     }
     content(
-        body.child(field(u, "搜索", "服务名称或账户名", u.search, false))
-            .child(dynamic(move || {
-                let query = u.search.get().trim().to_lowercase();
-                let mut list = view().gap(px(8.));
-                let entries = u.vault.with(|v| {
-                    v.as_ref()
-                        .map(|v| {
-                            v.accounts
-                                .iter()
-                                .filter(|a| matches_search(a, &query))
-                                .map(|a| {
-                                    (
-                                        a.id,
-                                        a.issuer.clone(),
-                                        a.name.clone(),
-                                        a.favorite,
-                                        a.period,
-                                        a.digits,
-                                        a.icon.custom.clone(),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                });
-                if entries.is_empty() {
-                    return list.child(note("没有匹配的账户。"));
-                }
-                let individual = shared.get().is_none();
-                for (id, issuer, name, favorite, period, digits, custom) in entries {
-                    let step = computed(move || u.time.get() / u64::from(period));
-                    let title = if favorite {
-                        format!("★ {issuer}")
-                    } else {
-                        issuer.clone()
-                    };
-                    let copy = view()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(3.))
-                        .min_h(px(72.))
-                        .justify_center()
-                        .role(AccessibilityRole::Button)
-                        .label(format!("复制 {issuer} 验证码"))
-                        .on_press(move || {
-                            let result = u.edit(|v| {
-                                let a = v
-                                    .accounts
-                                    .iter()
-                                    .find(|a| a.id == id)
-                                    .ok_or("找不到账户。")?;
-                                let t = now();
-                                platform::copy_code(
-                                    &a.code(t),
-                                    a.period as u32 - (t % u64::from(a.period)) as u32,
-                                )?;
-                                v.update(|list| {
-                                    let a = list
-                                        .iter_mut()
-                                        .find(|a| a.id == id)
-                                        .ok_or("找不到账户。")?;
-                                    a.copies = a.copies.saturating_add(1);
-                                    Ok(())
-                                })
-                            });
-                            match result {
-                                Ok(()) => {
-                                    u.changed();
-                                    u.toaster.show("验证码已复制");
-                                }
-                                Err(e) => u.toaster.show(e),
-                            }
-                        })
-                        .child(label(title, 17., INK, FontWeight::SEMIBOLD))
-                        .child(note(name))
-                        .child(crate::otp::digits(digits, 27., BLUE, move || {
-                            let seconds = step.get() * u64::from(period);
-                            u.vault.with(|v| {
-                                v.as_ref()
-                                    .and_then(|v| v.accounts.iter().find(|a| a.id == id))
-                                    .map(|a| a.code(seconds))
-                                    .unwrap_or_default()
+        body.child(field(
+            u,
+            tr("搜索", "Search"),
+            tr("服务名称或账户名", "Service or account name"),
+            u.search,
+            false,
+        ))
+        .child(dynamic(move || {
+            let query = u.search.get().trim().to_lowercase();
+            let mut list = view().gap(px(8.));
+            let entries = u.vault.with(|v| {
+                v.as_ref()
+                    .map(|v| {
+                        v.accounts
+                            .iter()
+                            .filter(|a| matches_search(a, &query))
+                            .map(|a| {
+                                (
+                                    a.id,
+                                    a.issuer.clone(),
+                                    a.name.clone(),
+                                    a.favorite,
+                                    a.period,
+                                    a.digits,
+                                    a.icon.custom.clone(),
+                                )
                             })
-                        }));
-                    list = list.child(
-                        row()
-                            .px(px(16.))
-                            .py(px(10.))
-                            .gap(px(8.))
-                            .rounded(px(14.))
-                            .bg(rgb(WHITE))
-                            .child(custom.as_ref().map(account_edit::image))
-                            .child(copy)
-                            .child(button("管理", false, move || u.go(Page::Edit(id))))
-                            .child(individual.then(|| {
-                                crate::otp::refresh_bar(u.time, period, BLUE, LINE)
-                                    .absolute()
-                                    .left(px(16.))
-                                    .bottom(px(4.))
-                                    .w(px(64.))
-                            })),
-                    );
-                }
-                list
-            })),
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            if entries.is_empty() {
+                return list.child(note(tr("没有匹配的账户。", "No matching accounts.")));
+            }
+            let individual = shared.get().is_none();
+            for (id, issuer, name, favorite, period, digits, custom) in entries {
+                let step = computed(move || u.time.get() / u64::from(period));
+                let title = if favorite {
+                    format!("★ {issuer}")
+                } else {
+                    issuer.clone()
+                };
+                let copy = view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(3.))
+                    .min_h(px(72.))
+                    .justify_center()
+                    .role(AccessibilityRole::Button)
+                    .label(twinkey_core::localized_format!(
+                        "复制 {issuer} 验证码",
+                        "Copy {issuer} code"
+                    ))
+                    .on_press(move || {
+                        let result = u.edit(|v| {
+                            let a = v
+                                .accounts
+                                .iter()
+                                .find(|a| a.id == id)
+                                .ok_or(tr("找不到账户。", "Account not found."))?;
+                            let t = now();
+                            platform::copy_code(
+                                &a.code(t),
+                                a.period as u32 - (t % u64::from(a.period)) as u32,
+                            )?;
+                            v.update(|list| {
+                                let a = list
+                                    .iter_mut()
+                                    .find(|a| a.id == id)
+                                    .ok_or(tr("找不到账户。", "Account not found."))?;
+                                a.copies = a.copies.saturating_add(1);
+                                Ok(())
+                            })
+                        });
+                        match result {
+                            Ok(()) => {
+                                u.changed();
+                                u.toaster.show(tr("验证码已复制", "Code copied"));
+                            }
+                            Err(e) => u.toaster.show(e),
+                        }
+                    })
+                    .child(label(title, 17., INK, FontWeight::SEMIBOLD))
+                    .child(note(name))
+                    .child(crate::otp::digits(digits, 27., BLUE, move || {
+                        let seconds = step.get() * u64::from(period);
+                        u.vault.with(|v| {
+                            v.as_ref()
+                                .and_then(|v| v.accounts.iter().find(|a| a.id == id))
+                                .map(|a| a.code(seconds))
+                                .unwrap_or_default()
+                        })
+                    }));
+                list = list.child(
+                    row()
+                        .px(px(16.))
+                        .py(px(10.))
+                        .gap(px(8.))
+                        .rounded(px(14.))
+                        .bg(rgb(WHITE))
+                        .child(custom.as_ref().map(account_edit::image))
+                        .child(copy)
+                        .child(button(tr("管理", "Manage"), false, move || {
+                            u.go(Page::Edit(id))
+                        }))
+                        .child(individual.then(|| {
+                            crate::otp::refresh_bar(u.time, period, BLUE, LINE)
+                                .absolute()
+                                .left(px(16.))
+                                .bottom(px(4.))
+                                .w(px(64.))
+                        })),
+                );
+            }
+            list
+        })),
     )
 }
 
 fn tools(u: Ui) -> AnyElement {
     content(
         panel()
-            .child(label("账户库", 28., INK, FontWeight::BOLD))
-            .child(button("WebDAV 自动备份", false, move || {
-                u.go(Page::WebDav)
-            }))
-            .child(button("导出加密备份", true, move || {
-                u.go(Page::Export)
-            }))
-            .child(button("从备份恢复", false, move || {
-                u.choose(Pick::Backup)
-            }))
-            .child(button("立即锁定", false, move || u.lock())),
+            .child(label(tr("账户库", "Vault"), 28., INK, FontWeight::BOLD))
+            .child(button(
+                tr("WebDAV 自动备份", "WebDAV automatic backup"),
+                false,
+                move || u.go(Page::WebDav),
+            ))
+            .child(button(
+                tr("导出加密备份", "Export encrypted backup"),
+                true,
+                move || u.go(Page::Export),
+            ))
+            .child(button(
+                tr("从备份恢复", "Restore from backup"),
+                false,
+                move || u.choose(Pick::Backup),
+            ))
+            .child(language_button(u))
+            .child(about(u))
+            .child(button(tr("立即锁定", "Lock now"), false, move || {
+                u.lock()
+            })),
     )
 }
 
@@ -601,27 +666,64 @@ fn add(u: Ui) -> AnyElement {
     let by_link = signal(false);
     content(
         panel()
-            .child(label("添加账户", 28., INK, FontWeight::BOLD))
+            .child(label(
+                tr("添加账户", "Add account"),
+                28.,
+                INK,
+                FontWeight::BOLD,
+            ))
             .child(
                 row()
                     .gap(px(8.))
-                    .child(button("手动输入", false, move || by_link.set(false)))
-                    .child(button("账户链接", false, move || by_link.set(true))),
+                    .child(button(
+                        tr("手动输入", "Manual entry"),
+                        false,
+                        move || by_link.set(false),
+                    ))
+                    .child(button(
+                        tr("账户链接", "Account link"),
+                        false,
+                        move || by_link.set(true),
+                    )),
             )
             .child(dynamic(move || {
                 if by_link.get() {
-                    view()
-                        .gap(px(16.))
-                        .child(field(u, "账户链接", "otpauth://totp/…", uri, true))
+                    view().gap(px(16.)).child(field(
+                        u,
+                        tr("账户链接", "Account link"),
+                        "otpauth://totp/…",
+                        uri,
+                        true,
+                    ))
                 } else {
                     view()
                         .gap(px(16.))
-                        .child(field(u, "服务名称", "例如 GitHub", issuer, false))
-                        .child(field(u, "账户名", "邮箱或用户名", name, false))
-                        .child(field(u, "验证器密钥", "Base32 密钥", seed, true))
-                        .child(button("高级参数", false, move || {
-                            advanced.update(|v| *v = !*v)
-                        }))
+                        .child(field(
+                            u,
+                            tr("服务名称", "Service name"),
+                            tr("例如 GitHub", "e.g. GitHub"),
+                            issuer,
+                            false,
+                        ))
+                        .child(field(
+                            u,
+                            tr("账户名", "Account name"),
+                            tr("邮箱或用户名", "Email or username"),
+                            name,
+                            false,
+                        ))
+                        .child(field(
+                            u,
+                            tr("验证器密钥", "Authenticator key"),
+                            tr("Base32 密钥", "Base32 key"),
+                            seed,
+                            true,
+                        ))
+                        .child(button(
+                            tr("高级参数", "Advanced options"),
+                            false,
+                            move || advanced.update(|v| *v = !*v),
+                        ))
                         .child(when(
                             move || advanced.get(),
                             move || {
@@ -629,48 +731,65 @@ fn add(u: Ui) -> AnyElement {
                                     .gap(px(12.))
                                     .child(field(
                                         u,
-                                        "算法",
-                                        "SHA1、SHA256 或 SHA512",
+                                        tr("算法", "Algorithm"),
+                                        tr("SHA1、SHA256 或 SHA512", "SHA1, SHA256 or SHA512"),
                                         algorithm,
                                         false,
                                     ))
-                                    .child(field(u, "验证码位数", "6 或 8", digits, false))
-                                    .child(field(u, "有效期（秒）", "1–300", period, false))
+                                    .child(field(
+                                        u,
+                                        tr("验证码位数", "Code length"),
+                                        tr("6 或 8", "6 or 8"),
+                                        digits,
+                                        false,
+                                    ))
+                                    .child(field(
+                                        u,
+                                        tr("有效期（秒）", "Period (seconds)"),
+                                        "1–300",
+                                        period,
+                                        false,
+                                    ))
                             },
                         ))
                 }
             }))
-            .child(button("保存账户", true, move || {
-                let parsed = if by_link.get_untracked() {
-                    uri.with_untracked(|v| Account::from_uri(v))
-                } else {
-                    (|| {
-                        Account::manual(
-                            &issuer.get_untracked(),
-                            &name.get_untracked(),
-                            &seed.get_untracked(),
-                            Hash::parse(algorithm.get_untracked().trim())?,
-                            digits
-                                .get_untracked()
-                                .trim()
-                                .parse()
-                                .map_err(|_| "验证码位数无效。")?,
-                            period
-                                .get_untracked()
-                                .trim()
-                                .parse()
-                                .map_err(|_| "有效期无效。")?,
-                        )
-                    })()
-                };
-                u.saved(
-                    parsed.and_then(|a| u.edit(|v| v.merge(vec![a], true))),
-                    Page::Home,
-                );
-            }))
-            .child(button("从二维码图片添加", false, move || {
-                u.choose(Pick::Qr)
-            })),
+            .child(button(
+                tr("保存账户", "Save account"),
+                true,
+                move || {
+                    let parsed =
+                        if by_link.get_untracked() {
+                            uri.with_untracked(|v| Account::from_uri(v))
+                        } else {
+                            (|| {
+                                Account::manual(
+                                    &issuer.get_untracked(),
+                                    &name.get_untracked(),
+                                    &seed.get_untracked(),
+                                    Hash::parse(algorithm.get_untracked().trim())?,
+                                    digits.get_untracked().trim().parse().map_err(|_| {
+                                        tr("验证码位数无效。", "Invalid code length.")
+                                    })?,
+                                    period
+                                        .get_untracked()
+                                        .trim()
+                                        .parse()
+                                        .map_err(|_| tr("有效期无效。", "Invalid period."))?,
+                                )
+                            })()
+                        };
+                    u.saved(
+                        parsed.and_then(|a| u.edit(|v| v.merge(vec![a], true))),
+                        Page::Home,
+                    );
+                },
+            ))
+            .child(button(
+                tr("从二维码图片添加", "Add from QR image"),
+                false,
+                move || u.choose(Pick::Qr),
+            )),
     )
 }
 
@@ -683,13 +802,25 @@ fn delete(u: Ui, id: u64) -> AnyElement {
     });
     content(
         panel()
-            .child(label("删除账户？", 28., INK, FontWeight::BOLD))
-            .child(note(format!(
-                "删除后，此设备将无法为 {service} 生成验证码。"
+            .child(label(
+                tr("删除账户？", "Delete account?"),
+                28.,
+                INK,
+                FontWeight::BOLD,
+            ))
+            .child(note(twinkey_core::localized_format!(
+                "删除后，此设备将无法为 {service} 生成验证码。",
+                "This device will stop generating codes for {service}."
             )))
-            .child(button("保留账户", true, move || u.go(Page::Edit(id))))
-            .child(button("确认删除", false, move || {
-                match u.edit(|v| {
+            .child(button(
+                tr("保留账户", "Keep account"),
+                true,
+                move || u.go(Page::Edit(id)),
+            ))
+            .child(button(
+                tr("确认删除", "Confirm deletion"),
+                false,
+                move || match u.edit(|v| {
                     v.update(|list| {
                         list.retain(|a| a.id != id);
                         Ok(())
@@ -697,8 +828,8 @@ fn delete(u: Ui, id: u64) -> AnyElement {
                 }) {
                     Ok(()) => u.go(Page::Home),
                     Err(e) => u.toaster.show(e),
-                }
-            })),
+                },
+            )),
     )
 }
 
@@ -707,19 +838,19 @@ fn export(u: Ui) -> AnyElement {
     let confirm = secret();
     content(
         panel()
-            .child(label("导出加密备份", 28., INK, FontWeight::BOLD))
+            .child(label(tr("导出加密备份", "Export encrypted backup"), 28., INK, FontWeight::BOLD))
             .child(note(
-                "这份备份可在 TwinKey 的 Android 和 Windows 版恢复。请单独保存备份密码。",
+                tr("这份备份可在 TwinKey 的 Android 和 Windows 版恢复。请单独保存备份密码。", "Restore this backup with TwinKey for Android or Windows. Keep the backup password separately."),
             ))
             .child(field(
                 u,
-                "备份密码",
-                vault::BACKUP_PASSWORD_HINT,
+                tr("备份密码", "Backup password"),
+                tr(vault::BACKUP_PASSWORD_HINT, "At least 8 characters"),
                 password,
                 true,
             ))
-            .child(field(u, "确认备份密码", "", confirm, true))
-            .child(button("选择保存位置", true, move || {
+            .child(field(u, tr("确认备份密码", "Confirm backup password"), "", confirm, true))
+            .child(button(tr("选择保存位置", "Choose save location"), true, move || {
                 if u.busy.get_untracked() {
                     return;
                 }
@@ -729,7 +860,7 @@ fn export(u: Ui) -> AnyElement {
                     return;
                 }
                 if !confirm.with_untracked(|c| c.as_str() == pass.as_str()) {
-                    u.toaster.show("两次输入的备份密码不一致。");
+                    u.toaster.show(tr("两次输入的备份密码不一致。", "Backup passwords do not match."));
                     return;
                 }
                 let rows = match u.edit(|v| Ok(v.accounts.clone())) {
@@ -741,7 +872,7 @@ fn export(u: Ui) -> AnyElement {
                 };
                 let generation = u.generation.get();
                 u.busy.set(true);
-                u.toaster.show("正在加密备份…");
+                u.toaster.show(tr("正在加密备份…", "Encrypting backup…"));
                 dismiss_keyboard();
                 u.owner.run(|| {
                     spawn(async move {
@@ -760,7 +891,7 @@ fn export(u: Ui) -> AnyElement {
                                 return;
                             }
                             Err(_) => {
-                                u.toaster.show("备份中断，请重试。");
+                                u.toaster.show(tr("备份中断，请重试。", "Backup interrupted. Try again."));
                                 return;
                             }
                         };
@@ -778,7 +909,7 @@ fn export(u: Ui) -> AnyElement {
                         match res {
                             Ok(true) => {
                                 u.go(Page::Tools);
-                                u.toaster.show("加密备份已保存");
+                                u.toaster.show(tr("加密备份已保存", "Encrypted backup saved"));
                             }
                             Ok(false) => (),
                             Err(e) => u.toaster.show(e),
@@ -791,14 +922,14 @@ fn export(u: Ui) -> AnyElement {
 
 fn import(u: Ui) -> AnyElement {
     let Some((kind, uri)) = u.document.get() else {
-        return content(panel().child(note("请重新选择文件。")));
+        return content(panel().child(note(tr("请重新选择文件。", "Select the file again."))));
     };
     let password = secret();
     let mut form = panel().child(label(
         if kind == Pick::Qr {
-            "导入二维码"
+            tr("导入二维码", "Import QR code")
         } else {
-            "恢复账户"
+            tr("恢复账户", "Restore accounts")
         },
         28.,
         INK,
@@ -806,20 +937,26 @@ fn import(u: Ui) -> AnyElement {
     ));
     if kind == Pick::Backup {
         form = form
-            .child(note("输入导出时设置的备份密码。恢复将跳过重复账号。"))
+            .child(note(tr(
+                "输入导出时设置的备份密码。恢复将跳过重复账号。",
+                "Enter the password used to export the backup. Duplicate accounts are skipped.",
+            )))
             .child(field(
                 u,
-                "备份密码",
-                "无密码的 2FAS 文件可留空",
+                tr("备份密码", "Backup password"),
+                tr(
+                    "无密码的 2FAS 文件可留空",
+                    "Optional for unprotected 2FAS files",
+                ),
                 password,
                 true,
             ));
     }
     content(form.child(button(
         if kind == Pick::Qr {
-            "读取并添加账户"
+            tr("读取并添加账户", "Read and add account")
         } else {
-            "恢复到账户库"
+            tr("恢复到账户库", "Restore to vault")
         },
         true,
         move || {
@@ -831,7 +968,7 @@ fn import(u: Ui) -> AnyElement {
             let uri = uri.clone();
             let password = password.get_untracked();
             u.busy.set(true);
-            u.toaster.show("正在读取文件…");
+            u.toaster.show(tr("正在读取文件…", "Reading file…"));
             u.owner.run(|| {
                 spawn(async move {
                     let result = blocking(move || match kind {
@@ -853,11 +990,46 @@ fn import(u: Ui) -> AnyElement {
                         return;
                     }
                     let rows = result
-                        .map_err(|_| "读取文件中断。".to_string())
+                        .map_err(|_| tr("读取文件中断。", "File read interrupted.").to_string())
                         .and_then(|r| r);
                     u.saved(rows.and_then(|a| u.edit(|v| v.merge(a, true))), Page::Home);
                 })
             });
         },
     )))
+}
+
+fn language_button(u: Ui) -> View {
+    button(tr("English", "简体中文"), false, move || {
+        let next = !u.english.get_untracked();
+        let saved = u.path.with(|p| twinkey_core::language::save(p, next));
+        if saved.is_ok() {
+            u.english.set(next);
+        } else {
+            u.toaster.show(tr(
+                "无法保存语言偏好。",
+                "Could not save language preference.",
+            ));
+        }
+    })
+}
+
+fn about(u: Ui) -> View {
+    use twinkey_core::language::{DEVELOPER_URL, PROJECT_URL};
+    let link = move |url: &'static str| {
+        spawn(async move {
+            if !open_url(url).await {
+                u.toaster.show(tr("无法打开链接。", "Could not open link."));
+            }
+        });
+    };
+    view()
+        .gap(px(8.))
+        .child(label(tr("关于", "About"), 19., INK, FontWeight::SEMIBOLD))
+        .child(button(
+            tr("开发者 · Hunlongyu", "Developer · Hunlongyu"),
+            false,
+            move || link(DEVELOPER_URL),
+        ))
+        .child(button(PROJECT_URL, false, move || link(PROJECT_URL)))
 }

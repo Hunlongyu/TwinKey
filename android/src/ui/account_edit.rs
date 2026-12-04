@@ -2,6 +2,7 @@ use super::*;
 use nsh_core::element::{Image, ImageSrc};
 use serde::{Deserialize, Serialize};
 use twinkey_core::icon::{CustomIcon, ICON_SIDE, INPUT_LIMIT};
+use twinkey_core::language::text as tr;
 
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -35,7 +36,7 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
         })
     }) else {
         u.picked_icon.replace(None);
-        return content(panel().child(note("找不到账户。")));
+        return content(panel().child(note(tr("找不到账户。", "Account not found."))));
     };
     let mut uri = None;
     if let Some(mut picked) = u.picked_icon.replace(None)
@@ -68,7 +69,10 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
             match result {
                 Ok(Ok(icon)) => custom.set(Some(icon)),
                 Ok(Err(e)) => u.toaster.show(e),
-                Err(_) => u.toaster.show("图标读取中断，请重试。"),
+                Err(_) => u.toaster.show(tr(
+                    "图标读取中断，请重试。",
+                    "Icon read interrupted. Try again.",
+                )),
             }
         });
     }
@@ -106,7 +110,12 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
     };
     content(
         panel()
-            .child(label("管理账户", 26., INK, FontWeight::BOLD))
+            .child(label(
+                tr("管理账户", "Manage account"),
+                26.,
+                INK,
+                FontWeight::BOLD,
+            ))
             .child(
                 row()
                     .gap(px(10.))
@@ -128,51 +137,69 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
                             .into_element(),
                     }))
                     .child(
-                        when(move || loading.get(), || note("正在读取图标…"))
-                            .otherwise(move || button("更换图标", false, choose)),
+                        when(
+                            move || loading.get(),
+                            || note(tr("正在读取图标…", "Reading icon…")),
+                        )
+                        .otherwise(move || button(tr("更换图标", "Change icon"), false, choose)),
                     )
                     .child(when(
                         move || !loading.get() && custom.with(|c| c.is_some()),
-                        move || button("恢复默认图标", false, move || custom.set(None)),
+                        move || {
+                            button(
+                                tr("恢复默认图标", "Restore default icon"),
+                                false,
+                                move || custom.set(None),
+                            )
+                        },
                     )),
             )
-            .child(field(u, "服务名称", "", issuer, false))
-            .child(field(u, "账户名", "", name, false))
+            .child(field(u, tr("服务名称", "Service name"), "", issuer, false))
+            .child(field(u, tr("账户名", "Account name"), "", name, false))
             .child(dynamic(move || {
                 button(
                     if favorite.get() {
-                        "已收藏 · 取消收藏"
+                        tr("已收藏 · 取消收藏", "Favorited · Remove from favorites")
                     } else {
-                        "收藏账户"
+                        tr("收藏账户", "Favorite account")
                     },
                     false,
                     move || favorite.update(|v| *v = !*v),
                 )
             }))
-            .child(button("保存更改", true, move || {
-                if loading.get_untracked() {
-                    return;
-                }
-                match u.edit(|v| {
-                    v.update(|list| {
-                        let a = list.iter_mut().find(|a| a.id == id).ok_or("找不到账户。")?;
-                        a.issuer = issuer.get_untracked().trim().into();
-                        a.name = name.get_untracked().trim().into();
-                        a.favorite = favorite.get_untracked();
-                        a.icon.set(custom.get_untracked());
-                        a.validate()
-                    })
-                }) {
-                    Ok(()) => {
-                        u.go(Page::Home);
-                        u.toaster.show("已保存更改");
-                        u.upload_pending();
+            .child(button(
+                tr("保存更改", "Save changes"),
+                true,
+                move || {
+                    if loading.get_untracked() {
+                        return;
                     }
-                    Err(e) => u.toaster.show(e),
-                }
-            }))
-            .child(button("删除账户", false, move || {
-                u.go(Page::Delete(id))
-            })),
+                    match u.edit(|v| {
+                        v.update(|list| {
+                            let a = list
+                                .iter_mut()
+                                .find(|a| a.id == id)
+                                .ok_or(tr("找不到账户。", "Account not found."))?;
+                            a.issuer = issuer.get_untracked().trim().into();
+                            a.name = name.get_untracked().trim().into();
+                            a.favorite = favorite.get_untracked();
+                            a.icon.set(custom.get_untracked());
+                            a.validate()
+                        })
+                    }) {
+                        Ok(()) => {
+                            u.go(Page::Home);
+                            u.toaster.show(tr("已保存更改", "Changes saved"));
+                            u.upload_pending();
+                        }
+                        Err(e) => u.toaster.show(e),
+                    }
+                },
+            ))
+            .child(button(
+                tr("删除账户", "Delete account"),
+                false,
+                move || u.go(Page::Delete(id)),
+            )),
     )
 }

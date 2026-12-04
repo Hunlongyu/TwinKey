@@ -55,10 +55,15 @@ fn TwinKey() -> impl IntoElement {
         .content(|| {
             let window = desktop::current_window();
             desktop::on_reopen(move || window.focus());
+            let english = signal(false);
+            let body = ui::root(english);
             let content = view().flex_1().bg(rgb(design::PAPER));
             #[cfg(windows)]
-            let content = content.child(ui::title_bar());
-            content.child(ui::root())
+            let content = content.child(dynamic(move || {
+                english.get();
+                ui::title_bar()
+            }));
+            content.child(body)
         })
 }
 

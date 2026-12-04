@@ -131,9 +131,9 @@ function Wait-ForVaultWindow($process) {
                 Fill '账户库密码' $testVaultPassword
                 if (Find-Control $window '确认账户库密码' ([Windows.Automation.ControlType]::Edit)) {
                     Fill '确认账户库密码' $testVaultPassword
-                    Press '保存并解锁'
+                    if (Find-Control $window '保存并解锁' ([Windows.Automation.ControlType]::Button)) { Press '保存并解锁' }
                 } else {
-                    Press '解锁'
+                    if (Find-Control $window '解锁' ([Windows.Automation.ControlType]::Button)) { Press '解锁' }
                 }
             }
         }
@@ -144,6 +144,8 @@ function Wait-ForVaultWindow($process) {
 
 try {
     $env:LOCALAPPDATA = $data
+    $vaultDir = New-Item -Force -ItemType Directory (Join-Path $data TwinKey)
+    Set-Content -LiteralPath (Join-Path $vaultDir.FullName language) -Value zh-CN -Encoding utf8
     $testVaultPassword = [Guid]::NewGuid().ToString()
     # Launch as a foreground desktop app. Only observe initially: showing a
     # hidden host from the test would mask a missing application window.
@@ -160,6 +162,13 @@ try {
     $y = [int]($bounds.Top + $bounds.Height / 2)
     $screenPoint = [IntPtr](($x -band 65535) -bor (($y -band 65535) -shl 16))
     if ([VaultWindowState]::SendMessage($handle, 0x84, [IntPtr]::Zero, $screenPoint) -ne [IntPtr]2) { throw 'Title bar does not provide a native drag area.' }
+    Press '账户库'
+    Press 'English'
+    $null = Wait-Control 'Developer · Hunlongyu' ([Windows.Automation.ControlType]::Button)
+    $null = Wait-Control 'https://github.com/Hunlongyu/TwinKey' ([Windows.Automation.ControlType]::Button)
+    $null = Wait-Control 'Vault' ([Windows.Automation.ControlType]::Button)
+    Press '简体中文'
+    Press '验证码'
     Save-Screenshot 'setup.png'
     Press '最小化'
     $deadline = [DateTime]::UtcNow.AddSeconds(5)

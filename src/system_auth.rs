@@ -1,5 +1,6 @@
 use crate::{account::Result, vault};
 use ring::digest;
+use twinkey_core::language::text as tr;
 use windows::{
     Security::{
         Credentials::{
@@ -51,9 +52,9 @@ pub(crate) fn protect(
         } else {
             CryptUnprotectData(&input, None, entropy, None, None, flags, &mut output)
         };
-        result.map_err(|_| "Windows 无法保护或打开此账户库，请确认当前登录身份和文件完整性。")?;
+        result.map_err(|_| tr("Windows 无法保护或打开此账户库，请确认当前登录身份和文件完整性。", "Windows could not protect or open this vault. Check the current identity and file integrity."))?;
         if output.pbData.is_null() {
-            return Err("Windows 返回了空数据。".into());
+            return Err(tr("Windows 返回了空数据。", "Windows returned empty data.").into());
         }
         let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
         let owned = Zeroizing::new(slice.to_vec());
@@ -71,8 +72,9 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 fn system_error(error: windows::core::Error) -> String {
-    format!(
+    twinkey_core::localized_format!(
         "Windows 身份验证暂时不可用（0x{:08X}）。请重试。",
+        "Windows authentication unavailable (0x{:08X}). Try again.",
         error.code().0 as u32
     )
 }
@@ -81,16 +83,16 @@ fn check_status(status: Status) -> Result<()> {
     match status {
         Status::Success => Ok(()),
         Status::UserCanceled | Status::UserPrefersPassword => {
-            Err("验证已取消，账户库仍已锁定。".into())
+            Err(tr("验证已取消，账户库仍已锁定。", "Verification canceled. Vault remains locked.").into())
         }
         Status::NotFound => Err(
-            "找不到此库使用的 Windows Hello 凭据。请检查 Windows 登录身份或使用加密备份恢复。"
+            tr("找不到此库使用的 Windows Hello 凭据。请检查 Windows 登录身份或使用加密备份恢复。", "Windows Hello credential missing. Check your Windows identity or restore an encrypted backup.")
                 .into(),
         ),
         Status::SecurityDeviceLocked => {
-            Err("Windows Hello 已锁定，请按 Windows 提示恢复后重试。".into())
+            Err(tr("Windows Hello 已锁定，请按 Windows 提示恢复后重试。", "Windows Hello is locked. Follow the Windows recovery instructions and try again.").into())
         }
-        _ => Err("Windows Hello 验证失败，请重试。".into()),
+        _ => Err(tr("Windows Hello 验证失败，请重试。", "Windows Hello verification failed. Try again.").into()),
     }
 }
 
@@ -110,7 +112,11 @@ pub fn sign(saved: Option<Challenge>) -> Result<HelloProof> {
             .and_then(|op| op.join())
             .map_err(system_error)?
     {
-        return Err("此设备尚未配置 Windows Hello。可返回设置账户库密码。".into());
+        return Err(tr(
+            "此设备尚未配置 Windows Hello。可返回设置账户库密码。",
+            "Windows Hello is not configured. Go back to set a vault password.",
+        )
+        .into());
     }
     let name = HSTRING::from("TwinKey.SystemAccount.v1");
     let open = || {
@@ -143,7 +149,11 @@ pub fn sign(saved: Option<Challenge>) -> Result<HelloProof> {
     CryptographicBuffer::CopyToByteArray(&signature.Result().map_err(system_error)?, &mut bytes)
         .map_err(system_error)?;
     if bytes.is_empty() {
-        return Err("Windows Hello 返回了空签名。".into());
+        return Err(tr(
+            "Windows Hello 返回了空签名。",
+            "Windows Hello returned an empty signature.",
+        )
+        .into());
     }
     let mut entropy = Zeroizing::new([0u8; 32]);
     entropy.copy_from_slice(digest::digest(&digest::SHA256, &bytes).as_ref());

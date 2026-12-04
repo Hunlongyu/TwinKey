@@ -1,4 +1,5 @@
 use crate::account::Result;
+use crate::language::text as tr;
 use data_encoding::BASE64;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use resvg::{tiny_skia, usvg};
@@ -29,12 +30,18 @@ impl<'de> Deserialize<'de> for CustomIcon {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let png = String::deserialize(deserializer)?;
         if png.len() > 64 * 1024 {
-            return Err(D::Error::custom("账户图标过大。"));
+            return Err(D::Error::custom(tr(
+                "账户图标过大。",
+                "Account icon is too large.",
+            )));
         }
         let bytes = BASE64.decode(png.as_bytes()).map_err(D::Error::custom)?;
         let pixels = decode(&bytes, ICON_SIDE, ImageFormat::Png).map_err(D::Error::custom)?;
         if (pixels.width(), pixels.height()) != (ICON_SIDE, ICON_SIDE) {
-            return Err(D::Error::custom("账户图标尺寸无效。"));
+            return Err(D::Error::custom(tr(
+                "账户图标尺寸无效。",
+                "Invalid account icon dimensions.",
+            )));
         }
         Ok(Self {
             png: png.into(),
@@ -48,13 +55,17 @@ impl CustomIcon {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(INPUT_LIMIT as u64 + 1).read_to_end(&mut bytes))
-            .map_err(|_| "无法读取图标文件。")?;
+            .map_err(|_| tr("无法读取图标文件。", "Could not read icon file."))?;
         Self::from_bytes(&bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > INPUT_LIMIT {
-            return Err("请选择 8 MiB 以内的图标。".into());
+            return Err(tr(
+                "请选择 8 MiB 以内的图标。",
+                "Choose an icon no larger than 8 MiB.",
+            )
+            .into());
         }
         let pixels = if let Ok(format) = image::guess_format(bytes) {
             let thumb = decode(bytes, 4096, format)?
@@ -70,19 +81,29 @@ impl CustomIcon {
             square
         } else {
             if bytes.len() > 512 * 1024 {
-                return Err("SVG 图标不能超过 512 KiB。".into());
+                return Err(tr(
+                    "SVG 图标不能超过 512 KiB。",
+                    "SVG icons must be at most 512 KiB.",
+                )
+                .into());
             }
-            let (rgba, _) =
-                render_svg(bytes).ok_or("无法读取图标，请选择 SVG、PNG、JPEG 或 BMP 图片。")?;
+            let (rgba, _) = render_svg(bytes).ok_or(tr(
+                "无法读取图标，请选择 SVG、PNG、JPEG 或 BMP 图片。",
+                "Could not read icon. Choose an SVG, PNG, JPEG or BMP image.",
+            ))?;
             RgbaImage::from_raw(ICON_SIDE, ICON_SIDE, rgba).expect("square SVG render buffer")
         };
         if !pixels.pixels().any(|p| p[3] != 0) {
-            return Err("这张图片完全透明，请选择其他图标。".into());
+            return Err(tr(
+                "这张图片完全透明，请选择其他图标。",
+                "Image is fully transparent. Choose another icon.",
+            )
+            .into());
         }
         let mut png = Cursor::new(Vec::new());
         pixels
             .write_to(&mut png, ImageFormat::Png)
-            .map_err(|_| "无法保存图标。")?;
+            .map_err(|_| tr("无法保存图标。", "Could not save icon."))?;
         Ok(Self {
             png: BASE64.encode(png.get_ref()).into(),
             pixels: pixels.into_raw().into(),
@@ -97,9 +118,13 @@ fn decode(bytes: &[u8], max_side: u32, format: ImageFormat) -> Result<DynamicIma
     limits.max_image_width = Some(max_side);
     limits.max_image_height = Some(max_side);
     reader.limits(limits);
-    reader
-        .decode()
-        .map_err(|_| "图片无法解码或尺寸过大。".into())
+    reader.decode().map_err(|_| {
+        tr(
+            "图片无法解码或尺寸过大。",
+            "Image could not be decoded or is too large.",
+        )
+        .into()
+    })
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

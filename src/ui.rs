@@ -29,6 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 use twinkey_core::icon::{CustomIcon, ICON_SIDE};
+use twinkey_core::language::text as tr;
 mod dav;
 
 #[derive(Clone, PartialEq)]
@@ -60,6 +61,7 @@ enum UpdateStatus {
 
 #[derive(Clone, Copy)]
 struct Ui {
+    english: Signal<bool>,
     owner: Owner,
     session: Stored<Session>,
     logos: Stored<Logos>,
@@ -119,7 +121,10 @@ impl Ui {
                 let _ = tx.send(system_auth::sign(saved).map(|proof| (saved, proof)));
             });
         if worker.is_err() {
-            self.toaster.show("无法启动 Windows 身份验证，请重试。");
+            self.toaster.show(tr(
+                "无法启动 Windows 身份验证，请重试。",
+                "Could not start Windows authentication. Try again.",
+            ));
             return;
         }
         self.verification.replace(Some(rx));
@@ -132,7 +137,11 @@ impl Ui {
             .with(|pending| match pending.as_ref()?.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err("验证中断，请重试。".into())),
+                Err(TryRecvError::Disconnected) => Some(Err(tr(
+                    "验证中断，请重试。",
+                    "Verification interrupted. Try again.",
+                )
+                .into())),
             });
         let Some(result) = result else { return };
         self.verification.replace(None);
@@ -206,14 +215,19 @@ impl Ui {
         // The job belongs to the window so navigating away or locking cannot orphan its status.
         self.owner.run(|| {
             spawn(async move {
-                let result = blocking(updates::check)
-                    .await
-                    .unwrap_or_else(|_| Err("更新检查中断，请重试。".into()));
+                let result = blocking(updates::check).await.unwrap_or_else(|_| {
+                    Err(tr(
+                        "更新检查中断，请重试。",
+                        "Update check interrupted. Try again.",
+                    )
+                    .into())
+                });
                 let status = match result {
                     Ok(Some(update)) => {
                         if self.page.get_untracked() == Page::Home {
-                            self.toaster.show(format!(
+                            self.toaster.show(twinkey_core::localized_format!(
                                 "TwinKey {} 可更新，请在「账户库」中查看。",
+                                "TwinKey {} is available. Open the Vault tab for details.",
                                 update.version
                             ));
                         }
@@ -221,7 +235,8 @@ impl Ui {
                     }
                     Ok(None) => {
                         if manual && self.page.get_untracked() == Page::Vault {
-                            self.toaster.show("已是最新版本。");
+                            self.toaster
+                                .show(tr("已是最新版本。", "You are up to date."));
                         }
                         UpdateStatus::Current
                     }
@@ -261,9 +276,13 @@ impl Ui {
                 while rx.changed().await.is_ok() {
                     self.update_progress.set(*rx.borrow_and_update());
                 }
-                let result = job
-                    .await
-                    .unwrap_or_else(|_| Err("安装更新中断，请重新检查。".into()));
+                let result = job.await.unwrap_or_else(|_| {
+                    Err(tr(
+                        "安装更新中断，请重新检查。",
+                        "Update interrupted. Check again.",
+                    )
+                    .into())
+                });
                 let status = match result {
                     Ok(()) => UpdateStatus::Installed(version),
                     Err(error) => {
@@ -318,24 +337,29 @@ pub fn title_bar() -> View {
         )
         .child(clickable(
             button("minimize", PRESSED),
-            "最小化",
+            tr("最小化", "Minimize"),
             move || minimize.minimize(),
         ))
         .child(clickable(
             button("close", 0xf6cecc),
-            "关闭窗口",
+            tr("关闭窗口", "Close window"),
             move || close.close(),
         ))
 }
 
-pub fn root() -> AnyElement {
+pub fn root(english: Signal<bool>) -> AnyElement {
     let session = match Session::start() {
         Ok(s) => s,
         Err(e) => {
             return view()
                 .p(px(24.))
                 .gap(px(12.))
-                .child(label("无法打开账户库", 24., INK, FontWeight::SEMIBOLD))
+                .child(label(
+                    tr("无法打开账户库", "Cannot open vault"),
+                    24.,
+                    INK,
+                    FontWeight::SEMIBOLD,
+                ))
                 .child(text(e))
                 .into_element();
         }
@@ -343,7 +367,12 @@ pub fn root() -> AnyElement {
     #[cfg(windows)]
     crate::update_install::cleanup();
     let logos = Logos::new(session.location.file.with_file_name("icons"));
+    english.set(twinkey_core::language::load(
+        &session.location.file,
+        locale_settings().languages.first().language(),
+    ));
     let u = Ui {
+        english,
         owner: Owner::current(),
         session: stored(session),
         logos: stored(logos),
@@ -398,6 +427,7 @@ pub fn root() -> AnyElement {
         .flex_1()
         .bg(rgb(PAPER))
         .child(dynamic(move || {
+            u.english.get();
             let page = u.page.get();
             untracked(|| match page {
                 Page::Home => home(u),
@@ -415,7 +445,12 @@ pub fn root() -> AnyElement {
         }))
         .child(when(
             move || matches!(u.page.get(), Page::Home | Page::Vault),
-            move || footer(u),
+            move || {
+                dynamic(move || {
+                    u.english.get();
+                    footer(u)
+                })
+            },
         ))
         .child(u.toaster.host(move || {
             if matches!(u.page.get(), Page::Home | Page::Vault) {
@@ -435,8 +470,8 @@ fn footer(u: Ui) -> View {
         .h(px(51.))
         .flex_shrink_0();
     for (target, glyph, title) in [
-        (Page::Home, "codes", "验证码"),
-        (Page::Vault, "vault", "账户库"),
+        (Page::Home, "codes", tr("验证码", "Codes")),
+        (Page::Vault, "vault", tr("账户库", "Vault")),
     ] {
         let check = target.clone();
         bar = bar.child(dynamic(move || {
@@ -493,9 +528,19 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                             .bg(rgb(TINT))
                             .child(icon("codes", 28., ACCENT)),
                     )
-                    .child(label("尚无账户", 21., INK, FontWeight::SEMIBOLD))
-                    .child(primary("添加账户", move || u.go(Page::Add)))
-                    .child(secondary("从备份恢复", move || choose_backup(u))),
+                    .child(label(
+                        tr("尚无账户", "No accounts yet"),
+                        21.,
+                        INK,
+                        FontWeight::SEMIBOLD,
+                    ))
+                    .child(primary(tr("添加账户", "Add account"), move || {
+                        u.go(Page::Add)
+                    }))
+                    .child(secondary(
+                        tr("从备份恢复", "Restore from backup"),
+                        move || choose_backup(u),
+                    )),
             )
             .into_element();
     }
@@ -534,8 +579,8 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .placeholder_color(rgb(MUTED))
                 .caret_color(rgb(ACCENT))
                 .selection_color(rgb(PRESSED))
-                .label("搜索服务名称")
-                .placeholder("搜索服务名称")
+                .label(tr("搜索服务名称", "Search services"))
+                .placeholder(tr("搜索服务名称", "Search services"))
                 .value(move || u.search.get())
                 .on_change(move |v: &str| {
                     if u.touch() {
@@ -553,8 +598,13 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
             .bg(rgb(ACCENT))
             .hover(|s| s.bg(rgb(ACCENT_DARK)))
             .child(icon("plus", 15., WHITE))
-            .child(label("添加账户", 13., WHITE, FontWeight::NORMAL)),
-        "添加账户",
+            .child(label(
+                tr("添加账户", "Add account"),
+                13.,
+                WHITE,
+                FontWeight::NORMAL,
+            )),
+        tr("添加账户", "Add account"),
         move || u.go(Page::Add),
     );
     view()
@@ -585,9 +635,12 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                     .collect::<Vec<_>>()
             });
             if rows.is_empty() {
-                center()
-                    .py(px(47.))
-                    .child(label("没有匹配的服务", 16., MUTED, FontWeight::NORMAL))
+                center().py(px(47.)).child(label(
+                    tr("没有匹配的服务", "No matching services"),
+                    16.,
+                    MUTED,
+                    FontWeight::NORMAL,
+                ))
             } else {
                 view()
                     .mt(px(8.))
@@ -665,7 +718,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
                     .bottom(px(4.))
                     .w(px(64.))
             })),
-        format!("复制 {} 验证码", a.issuer),
+        twinkey_core::localized_format!("复制 {} 验证码", "Copy {} code", a.issuer),
         move || {
             if !u.touch() {
                 return;
@@ -673,7 +726,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
             match u.session.with(|s| s.copy(id)) {
                 Ok(()) => {
                     u.changed();
-                    u.toaster.show("已复制验证码");
+                    u.toaster.show(tr("已复制验证码", "Code copied"));
                 }
                 Err(e) => u.toaster.show(e),
             }
@@ -685,11 +738,12 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
         }
         let _ = popup_menu_at(
             vec![
-                MenuItem::new("编辑账户").on_select(move || u.go(Page::Edit(id))),
+                MenuItem::new(tr("编辑账户", "Edit account"))
+                    .on_select(move || u.go(Page::Edit(id))),
                 MenuItem::new(if favorite {
-                    "取消收藏"
+                    tr("取消收藏", "Remove from favorites")
                 } else {
-                    "加入收藏"
+                    tr("加入收藏", "Add to favorites")
                 })
                 .on_select(move || {
                     if !u.touch() {
@@ -697,8 +751,10 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
                     }
                     let result = u.session.with(|s| {
                         s.mutate(|list| {
-                            let account =
-                                list.iter_mut().find(|a| a.id == id).ok_or("找不到账户。")?;
+                            let account = list
+                                .iter_mut()
+                                .find(|a| a.id == id)
+                                .ok_or(tr("找不到账户。", "Account not found."))?;
                             account.favorite = !favorite;
                             Ok(())
                         })
@@ -706,7 +762,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
                     u.commit(result, Page::Home);
                 }),
                 MenuItem::separator(),
-                MenuItem::new("删除账户…").on_select(move || {
+                MenuItem::new(tr("删除账户…", "Delete account…")).on_select(move || {
                     u.go(Page::Delete {
                         id,
                         from_editor: false,
@@ -731,7 +787,7 @@ fn sheet(u: Ui, title: &'static str, back: Page, body: View) -> AnyElement {
                 .rounded(px(6.))
                 .hover(|s| s.bg(rgb(PRESSED)))
                 .child(icon("back", 19., ACCENT_DARK)),
-            "返回",
+            tr("返回", "Back"),
             move || u.go(back.clone()),
         ));
     view()
@@ -794,32 +850,47 @@ fn note(value: impl Into<String>) -> Text {
 
 fn auth(u: Ui, new_vault: bool) -> AnyElement {
     center()
+        .child(language_button(u))
         .flex_1()
         .px(px(28.))
         .gap(px(18.))
         .child(dynamic(move || {
             #[cfg(windows)]
             if u.verifying.get() {
-                return note("正在验证 Windows Hello…").into_element();
+                return note(tr(
+                    "正在验证 Windows Hello…",
+                    "Verifying with Windows Hello…",
+                ))
+                .into_element();
             }
             if new_vault {
                 let methods = view()
                     .w_full()
                     .gap(px(18.))
-                    .child(label("设置账户库解锁方式", 24., INK, FontWeight::BOLD))
-                    .child(primary("设置账户库密码", move || {
-                        match u.session.with(Session::setup_password) {
+                    .child(label(
+                        tr("设置账户库解锁方式", "Choose how to unlock your vault"),
+                        24.,
+                        INK,
+                        FontWeight::BOLD,
+                    ))
+                    .child(primary(
+                        tr("设置账户库密码", "Set vault password"),
+                        move || match u.session.with(Session::setup_password) {
                             Ok(()) => u.go(Page::VaultPassword),
                             Err(error) => u.toaster.show(error),
-                        }
-                    }));
+                        },
+                    ));
                 #[cfg(windows)]
-                let methods = methods.child(secondary("使用 Windows Hello", move || {
-                    u.begin_hello(None)
-                }));
+                let methods = methods.child(secondary(
+                    tr("使用 Windows Hello", "Use Windows Hello"),
+                    move || u.begin_hello(None),
+                ));
                 return methods.into_element();
             }
-            primary("解锁账户库", move || u.show_unlock(true)).into_element()
+            primary(tr("解锁账户库", "Unlock vault"), move || {
+                u.show_unlock(true)
+            })
+            .into_element()
         }))
         .into_element()
 }
@@ -828,12 +899,19 @@ fn vault_password_page(u: Ui) -> AnyElement {
     let setup = u.session.with(|s| matches!(s.mode, Mode::Password(None)));
     let (title, help, action) = if setup {
         (
-            "设置账户库密码",
-            "每次解锁都需要这个独立密码。请保存好，忘记后需要从加密备份恢复。",
-            "保存并解锁",
+            tr("设置账户库密码", "Set vault password"),
+            tr(
+                "每次解锁都需要这个独立密码。请保存好，忘记后需要从加密备份恢复。",
+                "You need this password to unlock. If you lose it, restore from an encrypted backup.",
+            ),
+            tr("保存并解锁", "Save and unlock"),
         )
     } else {
-        ("解锁账户库", "请输入此账户库的密码。", "解锁")
+        (
+            tr("解锁账户库", "Unlock vault"),
+            tr("请输入此账户库的密码。", "Enter your vault password."),
+            tr("解锁", "Unlock"),
+        )
     };
     let password = signal(zeroize::Zeroizing::new(String::new()));
     let confirm = signal(zeroize::Zeroizing::new(String::new()));
@@ -864,9 +942,9 @@ fn vault_password_page(u: Ui) -> AnyElement {
         .child(note(help))
         .child(input_field(
             u,
-            "账户库密码",
+            tr("账户库密码", "Vault password"),
             if setup {
-                vault::LOCAL_PASSWORD_HINT
+                tr(vault::LOCAL_PASSWORD_HINT, "At least 6 characters")
             } else {
                 ""
             },
@@ -874,11 +952,19 @@ fn vault_password_page(u: Ui) -> AnyElement {
             password_input,
         ));
     if let Some(input) = confirm_input {
-        form = form.child(input_field(u, "确认账户库密码", "", confirm, input));
+        form = form.child(input_field(
+            u,
+            tr("确认账户库密码", "Confirm vault password"),
+            "",
+            confirm,
+            input,
+        ));
     }
-    form = form.child(primary(action, submit));
+    form = form
+        .child(primary(action, submit))
+        .child(language_button(u));
     if setup {
-        form = form.child(secondary("返回", move || u.lock()));
+        form = form.child(secondary(tr("返回", "Back"), move || u.lock()));
     }
     scroll().flex_1().child(form).into_element()
 }
@@ -887,58 +973,86 @@ fn export_page(u: Ui) -> AnyElement {
     let password = signal(String::new());
     let confirm = signal(String::new());
     let body = view()
-        .child(note("在其他设备恢复这份备份时，需要此密码。"))
+        .child(note(tr(
+            "在其他设备恢复这份备份时，需要此密码。",
+            "You need this password to restore on another device.",
+        )))
         .child(field(
             u,
-            "备份密码",
-            vault::BACKUP_PASSWORD_HINT,
+            tr("备份密码", "Backup password"),
+            tr(vault::BACKUP_PASSWORD_HINT, "At least 8 characters"),
             password,
             true,
         ))
-        .child(field(u, "确认备份密码", "", confirm, true))
-        .child(primary("保存加密备份", move || {
-            if !u.touch() {
-                return;
-            }
-            if let Err(error) = password.with_untracked(|p| vault::validate_backup_password(p)) {
-                u.toaster.show(error);
-                return;
-            }
-            if !password.with_untracked(|p| confirm.with_untracked(|c| p == c)) {
-                u.toaster.show("两次输入的备份密码不一致。");
-                return;
-            }
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("导出加密备份")
-                .add_filter("TwinKey 加密备份", &["twinkey"])
-                .set_file_name("TwinKey-backup.twinkey")
-                .save_file()
-            else {
-                return;
-            };
-            if !u.touch() || u.page.get_untracked() != Page::Export {
-                return;
-            }
-            let result = password.with_untracked(|p| u.session.with(|s| s.export(&path, p)));
-            match result {
-                Ok(()) => {
-                    password.set(String::new());
-                    confirm.set(String::new());
-                    u.go(Page::Vault);
-                    u.toaster.show("加密备份已保存");
+        .child(field(
+            u,
+            tr("确认备份密码", "Confirm backup password"),
+            "",
+            confirm,
+            true,
+        ))
+        .child(primary(
+            tr("保存加密备份", "Save encrypted backup"),
+            move || {
+                if !u.touch() {
+                    return;
                 }
-                Err(error) => u.toaster.show(error),
-            }
-        }));
-    sheet(u, "导出加密备份", Page::Vault, body)
+                if let Err(error) = password.with_untracked(|p| vault::validate_backup_password(p))
+                {
+                    u.toaster.show(error);
+                    return;
+                }
+                if !password.with_untracked(|p| confirm.with_untracked(|c| p == c)) {
+                    u.toaster.show(tr(
+                        "两次输入的备份密码不一致。",
+                        "Backup passwords do not match.",
+                    ));
+                    return;
+                }
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title(tr("导出加密备份", "Export encrypted backup"))
+                    .add_filter(
+                        tr("TwinKey 加密备份", "TwinKey encrypted backup"),
+                        &["twinkey"],
+                    )
+                    .set_file_name("TwinKey-backup.twinkey")
+                    .save_file()
+                else {
+                    return;
+                };
+                if !u.touch() || u.page.get_untracked() != Page::Export {
+                    return;
+                }
+                let result = password.with_untracked(|p| u.session.with(|s| s.export(&path, p)));
+                match result {
+                    Ok(()) => {
+                        password.set(String::new());
+                        confirm.set(String::new());
+                        u.go(Page::Vault);
+                        u.toaster
+                            .show(tr("加密备份已保存", "Encrypted backup saved"));
+                    }
+                    Err(error) => u.toaster.show(error),
+                }
+            },
+        ));
+    sheet(
+        u,
+        tr("导出加密备份", "Export encrypted backup"),
+        Page::Vault,
+        body,
+    )
 }
 
 fn choose_backup(u: Ui) {
     if u.touch()
         && let Some(path) = rfd::FileDialog::new()
-            .set_title("选择加密备份")
+            .set_title(tr("选择加密备份", "Select encrypted backup"))
             .add_filter(
-                "TwinKey、2FAGuard、Stratum 和 2FAS Auth 备份",
+                tr(
+                    "TwinKey、2FAGuard、Stratum 和 2FAS Auth 备份",
+                    "TwinKey, 2FAGuard, Stratum and 2FAS Auth backups",
+                ),
                 &["twinkey", "2fabackup", "stratum", "authpro", "2fas"],
             )
             .pick_file()
@@ -952,8 +1066,8 @@ fn import_uri_list(u: Ui) {
         return;
     }
     let Some(path) = rfd::FileDialog::new()
-        .set_title("导入 TOTP 账户文本")
-        .add_filter("TOTP 账户文本", &["txt"])
+        .set_title(tr("导入 TOTP 账户文本", "Import TOTP account list"))
+        .add_filter(tr("TOTP 账户文本", "TOTP account list"), &["txt"])
         .pick_file()
     else {
         return;
@@ -962,11 +1076,17 @@ fn import_uri_list(u: Ui) {
         return;
     }
     match u.session.with(|s| s.import_uri_list(&path)) {
-        Ok(0) => u.toaster.show("文件中的账户都已存在。"),
+        Ok(0) => u.toaster.show(tr(
+            "文件中的账户都已存在。",
+            "All accounts in this file are already in your vault.",
+        )),
         Ok(n) => {
             u.changed();
             u.go(Page::Home);
-            u.toaster.show(format!("已导入 {n} 个新账户"));
+            u.toaster.show(twinkey_core::localized_format!(
+                "已导入 {n} 个新账户",
+                "Imported {n} new accounts"
+            ));
             u.upload_pending();
         }
         Err(e) => u.toaster.show(e),
@@ -1010,22 +1130,29 @@ fn update_progress(progress: Signal<updates::Progress>) -> View {
         .child(dynamic(move || {
             let line = row();
             match progress.get() {
-                Progress::Connecting => line.child(note("正在连接下载服务器…")),
+                Progress::Connecting => line.child(note(tr(
+                    "正在连接下载服务器…",
+                    "Connecting to download server…",
+                ))),
                 Progress::Downloading { received, total } => line
-                    .child(note(format!("正在下载 {}%", received * 100 / total)))
+                    .child(note(twinkey_core::localized_format!(
+                        "正在下载 {}%",
+                        "Downloading {}%",
+                        received * 100 / total
+                    )))
                     .child(view().flex_1())
                     .child(note(format!(
                         "{:.2} / {:.2} MiB",
                         received as f64 / MIB,
                         total as f64 / MIB
                     ))),
-                Progress::Verifying => line.child(note("正在校验更新包…")),
-                Progress::Installing => line.child(note("正在安装更新…")),
+                Progress::Verifying => line.child(note(tr("正在校验更新包…", "Verifying update…"))),
+                Progress::Installing => line.child(note(tr("正在安装更新…", "Installing update…"))),
             }
         }))
         .child(
             nsh_base::progress()
-                .accessibility_label("更新包下载进度")
+                .accessibility_label(tr("更新包下载进度", "Update download progress"))
                 .value(move || match progress.get() {
                     Progress::Connecting => 0.,
                     Progress::Downloading { received, total } => {
@@ -1057,25 +1184,37 @@ fn update_card(u: Ui) -> View {
         }
     };
     match u.update.get() {
-        UpdateStatus::Unchecked | UpdateStatus::Current => card.child(secondary("检查更新", check)),
-        UpdateStatus::Checking => card.child(note("正在检查更新…")),
+        UpdateStatus::Unchecked | UpdateStatus::Current => {
+            card.child(secondary(tr("检查更新", "Check for updates"), check))
+        }
+        UpdateStatus::Checking => card.child(note(tr("正在检查更新…", "Checking for updates…"))),
         UpdateStatus::Available(update) => {
-            let mut card = card.child(note(format!("可更新至 {}", update.version)));
+            let mut card = card.child(note(twinkey_core::localized_format!(
+                "可更新至 {}",
+                "Version {} available",
+                update.version
+            )));
             if let Some(notes) = update.notes.filter(|s| !s.trim().is_empty()) {
                 card = card.child(note(notes));
             }
-            card.child(primary("下载并安装", move || u.install_update()))
+            card.child(primary(
+                tr("下载并安装", "Download and install"),
+                move || u.install_update(),
+            ))
         }
         UpdateStatus::Updating => card.child(update_progress(u.update_progress)),
         UpdateStatus::Installed(version) => card
-            .child(note(format!("已安装 {version}，下次启动生效。")))
-            .child(secondary("立即重启", move || {
+            .child(note(twinkey_core::localized_format!(
+                "已安装 {version}，下次启动生效。",
+                "Installed {version}. It will take effect on next launch."
+            )))
+            .child(secondary(tr("立即重启", "Restart now"), move || {
                 if u.touch() && u.page.get_untracked() == Page::Vault {
                     u.lock();
                     nsh_core::element::desktop::restart();
                 }
             })),
-        UpdateStatus::Failed => card.child(secondary("重新检查", check)),
+        UpdateStatus::Failed => card.child(secondary(tr("重新检查", "Check again"), check)),
     }
 }
 
@@ -1083,34 +1222,56 @@ fn vault_page(u: Ui) -> AnyElement {
     let body = view()
         .p(px(20.))
         .gap(px(12.))
-        .child(label("备份与恢复", 19., INK, FontWeight::SEMIBOLD))
+        .child(label(
+            tr("备份与恢复", "Backup and restore"),
+            19.,
+            INK,
+            FontWeight::SEMIBOLD,
+        ))
         .child(setting_row(
-            "WebDAV 自动备份",
-            "新增账户或更换图标时自动备份，可从远端恢复。",
+            tr("WebDAV 自动备份", "WebDAV automatic backup"),
+            tr(
+                "新增账户或更换图标时自动备份，可从远端恢复。",
+                "Automatically back up new accounts and icon changes. Restore from the server.",
+            ),
             "restore",
             move || u.go(Page::WebDav),
         ))
         .child(setting_row(
-            "导出加密备份",
-            "使用独立备份密码，可在其他设备恢复。",
+            tr("导出加密备份", "Export encrypted backup"),
+            tr(
+                "使用独立备份密码，可在其他设备恢复。",
+                "Use a separate backup password to restore on another device.",
+            ),
             "file",
             move || u.go(Page::Export),
         ))
         .child(setting_row(
-            "恢复加密备份",
-            "从 TwinKey、2FAGuard、Stratum 或 2FAS Auth 合并账户。",
+            tr("恢复加密备份", "Restore encrypted backup"),
+            tr(
+                "从 TwinKey、2FAGuard、Stratum 或 2FAS Auth 合并账户。",
+                "Merge accounts from TwinKey, 2FAGuard, Stratum or 2FAS Auth.",
+            ),
             "restore",
             move || choose_backup(u),
         ))
         .child(setting_row(
-            "导入账户文本",
-            "选择每行一条 TOTP 链接的 .txt 文件。",
+            tr("导入账户文本", "Import account list"),
+            tr(
+                "选择每行一条 TOTP 链接的 .txt 文件。",
+                "Select a .txt file with one TOTP link per line.",
+            ),
             "file",
             move || import_uri_list(u),
         ));
     #[cfg(windows)]
     let body = body
-        .child(label("软件更新", 19., INK, FontWeight::SEMIBOLD))
+        .child(label(
+            tr("软件更新", "Software updates"),
+            19.,
+            INK,
+            FontWeight::SEMIBOLD,
+        ))
         .child(dynamic(move || update_card(u)));
     view()
         .flex_1()
@@ -1120,9 +1281,18 @@ fn vault_page(u: Ui) -> AnyElement {
                 .px(px(20.))
                 .pt(px(9.))
                 .pb(px(16.))
-                .child(label("账户库", 27., ACCENT_DARK, FontWeight::BOLD)),
+                .child(label(
+                    tr("账户库", "Vault"),
+                    27.,
+                    ACCENT_DARK,
+                    FontWeight::BOLD,
+                )),
         )
-        .child(scroll().flex_1().child(body))
+        .child(
+            scroll()
+                .flex_1()
+                .child(body.child(language_button(u)).child(about(u))),
+        )
         .into_element()
 }
 fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
@@ -1135,10 +1305,10 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
     let body = view()
         .child(label(file, 18., INK, FontWeight::SEMIBOLD))
         .child(note(
-            "输入导出时的密码，无密码的 2FAS 备份可留空。合并时会跳过重复账户。",
+            tr("输入导出时的密码，无密码的 2FAS 备份可留空。合并时会跳过重复账户。", "Enter the export password. Leave blank for unprotected 2FAS backups. Duplicate accounts are skipped."),
         ))
-        .child(field(u, "备份密码", "", password, true))
-        .child(primary("合并到账户库", move || {
+        .child(field(u, tr("备份密码", "Backup password"), "", password, true))
+        .child(primary(tr("合并到账户库", "Merge into vault"), move || {
             if !u.touch() {
                 return;
             }
@@ -1148,7 +1318,7 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
                     password.set(String::new());
                     u.changed();
                     u.go(Page::Home);
-                    u.toaster.show(format!("已恢复 {n} 个账户"));
+                    u.toaster.show(twinkey_core::localized_format!("已恢复 {n} 个账户", "Restored {n} accounts"));
                     if n > 0 {
                         u.upload_pending();
                     }
@@ -1156,7 +1326,12 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
                 Err(e) => u.toaster.show(e),
             }
         }));
-    sheet(u, "恢复加密备份", Page::Vault, body)
+    sheet(
+        u,
+        tr("恢复加密备份", "Restore encrypted backup"),
+        Page::Vault,
+        body,
+    )
 }
 
 fn choice(u: Ui, title: &'static str, index: usize, selected: Signal<usize>) -> View {
@@ -1181,11 +1356,11 @@ fn add_account(u: Ui, account: Account) {
     }
     let result = u.session.with(|s| {
         if !matches!(s.mode, Mode::Open(_)) {
-            return Err("请先创建个人账户库。".into());
+            return Err(tr("请先创建个人账户库。", "Create a vault first.").into());
         }
         s.mutate(|list| {
             if list.iter().any(|a| a.same_token(&account)) {
-                return Err("此验证码已在账户库中。".into());
+                return Err(tr("此验证码已在账户库中。", "Account already in vault.").into());
             }
             list.push(account);
             Ok(())
@@ -1214,20 +1389,41 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
     let manual = move || {
         view()
             .gap(px(14.))
-            .child(field(u, "服务名称", "例如 GitHub", issuer, false))
-            .child(field(u, "账户名", "邮箱或用户名", name, false))
-            .child(field(u, "设置密钥", "网站提供的 Base32 密钥", secret, true))
-            .child(secondary("高级参数", move || {
-                if u.touch() {
-                    advanced.update(|v| *v = !*v)
-                }
-            }))
+            .child(field(
+                u,
+                tr("服务名称", "Service name"),
+                tr("例如 GitHub", "e.g. GitHub"),
+                issuer,
+                false,
+            ))
+            .child(field(
+                u,
+                tr("账户名", "Account name"),
+                tr("邮箱或用户名", "Email or username"),
+                name,
+                false,
+            ))
+            .child(field(
+                u,
+                tr("设置密钥", "Setup key"),
+                tr("网站提供的 Base32 密钥", "Base32 key from the website"),
+                secret,
+                true,
+            ))
+            .child(secondary(
+                tr("高级参数", "Advanced options"),
+                move || {
+                    if u.touch() {
+                        advanced.update(|v| *v = !*v)
+                    }
+                },
+            ))
             .child(when(
                 move || advanced.get(),
                 move || {
                     view()
                         .gap(px(7.))
-                        .child(note("散列算法"))
+                        .child(note(tr("散列算法", "Hash algorithm")))
                         .child(
                             row()
                                 .gap(px(4.))
@@ -1235,22 +1431,34 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                                 .child(choice(u, "SHA256", 1, hash))
                                 .child(choice(u, "SHA512", 2, hash)),
                         )
-                        .child(note("验证码位数"))
+                        .child(note(tr("验证码位数", "Code length")))
                         .child(
                             row()
                                 .gap(px(4.))
-                                .child(choice(u, "6 位", 0, digits))
-                                .child(choice(u, "8 位", 1, digits)),
+                                .child(choice(u, tr("6 位", "6 digits"), 0, digits))
+                                .child(choice(u, tr("8 位", "8 digits"), 1, digits)),
                         )
-                        .child(field(u, "有效期（秒）", "30", period, false))
+                        .child(field(
+                            u,
+                            tr("有效期（秒）", "Period (seconds)"),
+                            "30",
+                            period,
+                            false,
+                        ))
                 },
             ))
-            .child(primary("保存账户", move || {
+            .child(primary(tr("保存账户", "Save account"), move || {
                 let result = period
                     .get_untracked()
                     .trim()
                     .parse::<u32>()
-                    .map_err(|_| "有效期请输入 1–300 的整数。".to_owned())
+                    .map_err(|_| {
+                        tr(
+                            "有效期请输入 1–300 的整数。",
+                            "Enter a whole number from 1 to 300 seconds.",
+                        )
+                        .to_owned()
+                    })
                     .and_then(|p| {
                         secret.with_untracked(|s| {
                             Account::manual(
@@ -1283,9 +1491,13 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
             u.toaster.clear();
             busy.set(true);
             spawn(async move {
-                let result = blocking(move || source.read())
-                    .await
-                    .unwrap_or_else(|_| Err("无法识别图片，请重试。".into()));
+                let result = blocking(move || source.read()).await.unwrap_or_else(|_| {
+                    Err(tr(
+                        "无法识别图片，请重试。",
+                        "Could not recognize this image. Try again.",
+                    )
+                    .into())
+                });
                 busy.set(false);
                 if u.page.get_untracked() != Page::Add || tab.get_untracked() != 1 || !u.touch() {
                     return;
@@ -1319,19 +1531,20 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                 row()
                     .gap(px(8.))
                     .child(
-                        secondary("从剪贴板读取", move || {
-                            read_image(qr::Source::Clipboard)
-                        })
+                        secondary(
+                            tr("从剪贴板读取", "Paste from clipboard"),
+                            move || read_image(qr::Source::Clipboard),
+                        )
                         .flex_1()
                         .disabled(move || busy.get()),
                     )
                     .child(
-                        secondary("选择二维码图片", move || {
+                        secondary(tr("选择二维码图片", "Select QR image"), move || {
                             if !u.touch() {
                                 return;
                             }
                             if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("二维码图片", &["png", "jpg", "jpeg"])
+                                .add_filter(tr("二维码图片", "QR image"), &["png", "jpg", "jpeg"])
                                 .pick_file()
                                 && u.page.get_untracked() == Page::Add
                             {
@@ -1342,10 +1555,19 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                         .disabled(move || busy.get()),
                     ),
             )
-            .child(when(move || busy.get(), || note("正在识别二维码…")))
-            .child(field(u, "账户链接", "otpauth://totp/…", uri, true))
+            .child(when(
+                move || busy.get(),
+                || note(tr("正在识别二维码…", "Reading QR code…")),
+            ))
+            .child(field(
+                u,
+                tr("账户链接", "Account link"),
+                "otpauth://totp/…",
+                uri,
+                true,
+            ))
             .child(
-                secondary("读取链接", move || {
+                secondary(tr("读取链接", "Read link"), move || {
                     if !u.touch() {
                         return;
                     }
@@ -1372,15 +1594,21 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                                 .bg(rgb(WHITE))
                                 .rounded(px(9.))
                                 .child(label(a.issuer.clone(), 18., INK, FontWeight::SEMIBOLD))
-                                .child(note(format!(
+                                .child(note(twinkey_core::localized_format!(
                                     "{}  ·  {} 位 / {} 秒",
-                                    a.name, a.digits, a.period
+                                    "{} · {} digits / {} s",
+                                    a.name,
+                                    a.digits,
+                                    a.period
                                 )))
-                                .child(primary("添加此账户", move || {
-                                    if let Some(a) = preview.get_untracked() {
-                                        add_account(u, a)
-                                    }
-                                }))
+                                .child(primary(
+                                    tr("添加此账户", "Add this account"),
+                                    move || {
+                                        if let Some(a) = preview.get_untracked() {
+                                            add_account(u, a)
+                                        }
+                                    },
+                                ))
                         })
                         .into_iter()
                         .collect::<Vec<_>>()
@@ -1391,11 +1619,11 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
         .child(
             row()
                 .gap(px(5.))
-                .child(choice(u, "手动输入", 0, tab))
-                .child(choice(u, "二维码 / 链接", 1, tab)),
+                .child(choice(u, tr("手动输入", "Manual entry"), 0, tab))
+                .child(choice(u, tr("二维码 / 链接", "QR code / link"), 1, tab)),
         )
         .child(when(move || tab.get() == 0, manual).otherwise(import));
-    sheet(u, "添加账户", Page::Home, body)
+    sheet(u, tr("添加账户", "Add account"), Page::Home, body)
 }
 fn edit_existing(u: Ui, id: u64) -> AnyElement {
     let Some((service, username, favorite, copies, params, custom)) = u.session.with(|s| {
@@ -1405,7 +1633,13 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                 a.name.clone(),
                 a.favorite,
                 a.copies,
-                format!("{:?}  ·  {} 位  ·  {} 秒", a.hash, a.digits, a.period),
+                twinkey_core::localized_format!(
+                    "{:?}  ·  {} 位  ·  {} 秒",
+                    "{:?} · {} digits · {} s",
+                    a.hash,
+                    a.digits,
+                    a.period
+                ),
                 a.icon.custom.clone(),
             )
         })
@@ -1423,8 +1657,11 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
             return;
         }
         let Some(path) = rfd::FileDialog::new()
-            .set_title("选择账户图标")
-            .add_filter("图标图片", &["svg", "png", "jpg", "jpeg", "bmp"])
+            .set_title(tr("选择账户图标", "Select account icon"))
+            .add_filter(
+                tr("图标图片", "Icon image"),
+                &["svg", "png", "jpg", "jpeg", "bmp"],
+            )
             .pick_file()
         else {
             return;
@@ -1443,13 +1680,19 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                 match result {
                     Ok(Ok(icon)) => custom.set(Some(icon)),
                     Ok(Err(e)) => u.toaster.show(e),
-                    Err(_) => u.toaster.show("图标读取中断，请重试。"),
+                    Err(_) => u.toaster.show(tr(
+                        "图标读取中断，请重试。",
+                        "Icon read interrupted. Try again.",
+                    )),
                 }
             })
         });
     };
     let body = view()
-        .child(note(format!("已复制 {copies} 次   /   {params}")))
+        .child(note(twinkey_core::localized_format!(
+            "已复制 {copies} 次   /   {params}",
+            "Copied {copies} times / {params}"
+        )))
         .child(
             row()
                 .gap(px(10.))
@@ -1457,22 +1700,40 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                     account_logo(u, &issuer.get(), custom.get().as_ref())
                 }))
                 .child(
-                    when(move || loading.get(), || note("正在读取图标…"))
-                        .otherwise(move || secondary("更换图标", select_icon)),
+                    when(
+                        move || loading.get(),
+                        || note(tr("正在读取图标…", "Reading icon…")),
+                    )
+                    .otherwise(move || secondary(tr("更换图标", "Change icon"), select_icon)),
                 )
                 .child(when(
                     move || custom.with(|icon| icon.is_some()) && !loading.get(),
                     move || {
-                        secondary("恢复默认图标", move || {
-                            if u.touch() {
-                                custom.set(None);
-                            }
-                        })
+                        secondary(
+                            tr("恢复默认图标", "Restore default icon"),
+                            move || {
+                                if u.touch() {
+                                    custom.set(None);
+                                }
+                            },
+                        )
                     },
                 )),
         )
-        .child(field(u, "服务名称", "服务名称", issuer, false))
-        .child(field(u, "账户名", "邮箱或用户名", name, false))
+        .child(field(
+            u,
+            tr("服务名称", "Service name"),
+            tr("服务名称", "Service name"),
+            issuer,
+            false,
+        ))
+        .child(field(
+            u,
+            tr("账户名", "Account name"),
+            tr("邮箱或用户名", "Email or username"),
+            name,
+            false,
+        ))
         .child(clickable(
             row()
                 .h(px(36.))
@@ -1481,28 +1742,31 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                 .child(
                     text(move || {
                         if fav.get() {
-                            "已收藏"
+                            tr("已收藏", "Favorited")
                         } else {
-                            "加入收藏"
+                            tr("加入收藏", "Add to favorites")
                         }
                     })
                     .text_size(px(14.))
                     .text_color(rgb(ACCENT)),
                 ),
-            "切换收藏",
+            tr("切换收藏", "Toggle favorite"),
             move || {
                 if u.touch() {
                     fav.update(|v| *v = !*v)
                 }
             },
         ))
-        .child(primary("保存更改", move || {
+        .child(primary(tr("保存更改", "Save changes"), move || {
             if loading.get_untracked() || !u.touch() {
                 return;
             }
             let result = u.session.with(|s| {
                 s.mutate(|list| {
-                    let a = list.iter_mut().find(|a| a.id == id).ok_or("找不到账户。")?;
+                    let a = list
+                        .iter_mut()
+                        .find(|a| a.id == id)
+                        .ok_or(tr("找不到账户。", "Account not found."))?;
                     a.issuer = issuer.get_untracked().trim().into();
                     a.name = name.get_untracked().trim().into();
                     a.favorite = fav.get_untracked();
@@ -1516,13 +1780,13 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                 u.upload_pending();
             }
         }))
-        .child(secondary("删除账户", move || {
+        .child(secondary(tr("删除账户", "Delete account"), move || {
             u.go(Page::Delete {
                 id,
                 from_editor: true,
             })
         }));
-    sheet(u, "管理账户", Page::Home, body)
+    sheet(u, tr("管理账户", "Manage account"), Page::Home, body)
 }
 fn confirm_delete(u: Ui, id: u64, from_editor: bool) -> AnyElement {
     let back = if from_editor {
@@ -1541,10 +1805,10 @@ fn confirm_delete(u: Ui, id: u64, from_editor: bool) -> AnyElement {
     let body = view()
         .child(label(name, 20., INK, FontWeight::BOLD))
         .child(note(
-            "删除后将停止生成验证码，请确认已保存备份或网站恢复码。",
+            tr("删除后将停止生成验证码，请确认已保存备份或网站恢复码。", "This device will stop generating codes. Make sure you have a backup or recovery codes."),
         ))
-        .child(secondary("保留账户", move || u.go(cancel.clone())))
-        .child(primary("确认删除", move || {
+        .child(secondary(tr("保留账户", "Keep account"), move || u.go(cancel.clone())))
+        .child(primary(tr("确认删除", "Confirm deletion"), move || {
             if !u.touch() {
                 return;
             }
@@ -1556,5 +1820,41 @@ fn confirm_delete(u: Ui, id: u64, from_editor: bool) -> AnyElement {
             });
             u.commit(result, Page::Home);
         }));
-    sheet(u, "删除账户", back, body)
+    sheet(u, tr("删除账户", "Delete account"), back, body)
+}
+
+fn language_button(u: Ui) -> View {
+    secondary(tr("English", "简体中文"), move || {
+        let next = !u.english.get_untracked();
+        let saved = u
+            .session
+            .with(|s| twinkey_core::language::save(&s.location.file, next));
+        if saved.is_ok() {
+            u.english.set(next);
+        } else {
+            u.toaster.show(tr(
+                "无法保存语言偏好。",
+                "Could not save language preference.",
+            ));
+        }
+    })
+}
+
+fn about(u: Ui) -> View {
+    use twinkey_core::language::{DEVELOPER_URL, PROJECT_URL};
+    let link = move |url: &'static str| {
+        spawn(async move {
+            if !open_url(url).await {
+                u.toaster.show(tr("无法打开链接。", "Could not open link."));
+            }
+        });
+    };
+    view()
+        .gap(px(8.))
+        .child(label(tr("关于", "About"), 19., INK, FontWeight::SEMIBOLD))
+        .child(secondary(
+            tr("开发者 · Hunlongyu", "Developer · Hunlongyu"),
+            move || link(DEVELOPER_URL),
+        ))
+        .child(secondary(PROJECT_URL, move || link(PROJECT_URL)))
 }

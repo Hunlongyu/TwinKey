@@ -5,6 +5,7 @@ use nsh::jni::{
 };
 use std::path::PathBuf;
 use twinkey_core::account::Result;
+use twinkey_core::language::text as tr;
 use zeroize::Zeroizing;
 
 fn with_bridge<T>(
@@ -27,7 +28,13 @@ fn with_bridge<T>(
             .l()?;
         f(env, class.into())
     })
-    .map_err(|_| "Android 系统操作失败，请重试。".into())
+    .map_err(|_| {
+        tr(
+            "Android 系统操作失败，请重试。",
+            "Android system operation failed. Try again.",
+        )
+        .into()
+    })
 }
 
 pub fn vault_path() -> Result<PathBuf> {
@@ -58,7 +65,13 @@ pub fn device_key(input: &[u8], wrap: bool) -> Result<Zeroizing<Vec<u8>>> {
         }
         Ok(bytes)
     })
-    .map_err(|_| "无法使用此设备的安全密钥。请检查设备状态，或从加密备份恢复。".into())
+    .map_err(|_| {
+        tr(
+            "无法使用此设备的安全密钥。请检查设备状态，或从加密备份恢复。",
+            "Device security key unavailable. Check device status or restore an encrypted backup.",
+        )
+        .into()
+    })
 }
 
 pub fn copy_code(code: &str, seconds: u32) -> Result<()> {
@@ -116,12 +129,19 @@ pub async fn choose_document(mime: &str, create: bool) -> Result<Option<String>>
             Box::pin(nsh::activity::start_for_result(env, &intent));
         Ok(answer)
     })
-    .map_err(|_| "无法打开系统文件选择器。")?;
-    let result = started.await.map_err(|_| "文件选择被中断。")?;
+    .map_err(|_| {
+        tr(
+            "无法打开系统文件选择器。",
+            "Could not open system file picker.",
+        )
+    })?;
+    let result = started
+        .await
+        .map_err(|_| tr("文件选择被中断。", "File selection interrupted."))?;
     if result.code != nsh::activity::RESULT_OK {
         return Ok(None);
     }
-    let data = result.data.ok_or("未收到文件。")?;
+    let data = result.data.ok_or(tr("未收到文件。", "No file received."))?;
     nsh::with_env(|env| {
         let uri = env
             .call_method(data.as_obj(), "getDataString", "()Ljava/lang/String;", &[])?
@@ -131,7 +151,7 @@ pub async fn choose_document(mime: &str, create: bool) -> Result<Option<String>>
         }
         Ok(Some(String::from(env.get_string(&JString::from(uri))?)))
     })
-    .map_err(|_| "无法读取所选文件。".into())
+    .map_err(|_| tr("无法读取所选文件。", "Could not read selected file.").into())
 }
 
 pub fn read_document(uri: &str, limit: i32) -> Result<Zeroizing<Vec<u8>>> {
@@ -149,7 +169,13 @@ pub fn read_document(uri: &str, limit: i32) -> Result<Zeroizing<Vec<u8>>> {
             env.convert_byte_array(JByteArray::from(bytes))?,
         ))
     })
-    .map_err(|_| "无法读取文件，或文件大小超过限制。".into())
+    .map_err(|_| {
+        tr(
+            "无法读取文件，或文件大小超过限制。",
+            "Could not read file or file exceeds size limit.",
+        )
+        .into()
+    })
 }
 
 pub fn write_document(uri: &str, ciphertext: &[u8]) -> Result<()> {
@@ -188,5 +214,11 @@ pub fn init_tls() -> Result<()> {
     .ok()
     .filter(|ok| *ok)
     .map(|_| ())
-    .ok_or_else(|| "无法初始化 Android 系统证书验证。".into())
+    .ok_or_else(|| {
+        tr(
+            "无法初始化 Android 系统证书验证。",
+            "Could not initialize Android certificate verification.",
+        )
+        .into()
+    })
 }

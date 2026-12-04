@@ -3,6 +3,7 @@ use std::{
     io::{Read, Seek, Write},
     time::Duration,
 };
+use twinkey_core::language::text as tr;
 
 use nsh_updater::{Available, Config, Download, Manifest};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -47,38 +48,65 @@ fn check_from(source: &Config) -> Result<Option<Available>> {
         .get(source.manifest_url())
         .call()
         .map_err(|e| match e {
-            ureq::Error::StatusCode(404) => "发布页暂未提供更新清单，请稍后重试。",
-            _ => "无法连接 GitHub 检查更新，请检查网络后重试。",
+            ureq::Error::StatusCode(404) => tr(
+                "发布页暂未提供更新清单，请稍后重试。",
+                "Update manifest unavailable. Try again later.",
+            ),
+            _ => tr(
+                "无法连接 GitHub 检查更新，请检查网络后重试。",
+                "Could not reach GitHub. Check your connection and try again.",
+            ),
         })?;
     let manifest = response
         .body_mut()
         .with_config()
         .limit(64 * 1024)
         .read_to_vec()
-        .map_err(|_| "无法读取完整的更新清单，请重试。")?;
+        .map_err(|_| {
+            tr(
+                "无法读取完整的更新清单，请重试。",
+                "Could not read the entire update manifest. Try again.",
+            )
+        })?;
     offer(source, &manifest)
 }
 
 fn offer(source: &Config, bytes: &[u8]) -> Result<Option<Available>> {
     // NSH permits apps to change their id. TwinKey only accepts its own stable releases.
-    let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| "更新清单格式无效。")?;
+    let manifest: Manifest = serde_json::from_slice(bytes)
+        .map_err(|_| tr("更新清单格式无效。", "Invalid update manifest."))?;
     if manifest.id != APP_ID {
-        return Err("这份更新清单不属于 TwinKey。".into());
+        return Err(tr(
+            "这份更新清单不属于 TwinKey。",
+            "This update manifest is for a different application.",
+        )
+        .into());
     }
     let platform = nsh_updater::platform();
     if !manifest.platforms.contains_key(&platform) {
-        return Err("这个版本没有提供适用于当前系统的更新包。".into());
+        return Err(tr(
+            "这个版本没有提供适用于当前系统的更新包。",
+            "No update package is available for this system.",
+        )
+        .into());
     }
-    let found = source
-        .check(bytes, None, &platform)
-        .map_err(|_| "更新清单中的版本或下载信息无效。")?;
+    let found = source.check(bytes, None, &platform).map_err(|_| {
+        tr(
+            "更新清单中的版本或下载信息无效。",
+            "Invalid version or download information in update manifest.",
+        )
+    })?;
     if let Some(update) = &found {
         let expected = format!(
             "https://github.com/{REPOSITORY}/releases/download/v{}/{ZIP_NAME}",
             update.version
         );
         if update.url != expected || update.version.contains(['-', '+']) {
-            return Err("更新清单中的下载地址与 TwinKey 正式版本不符。".into());
+            return Err(tr(
+                "更新清单中的下载地址与 TwinKey 正式版本不符。",
+                "Download URL does not match an official TwinKey release.",
+            )
+            .into());
         }
         if !update
             .sha256
@@ -86,7 +114,11 @@ fn offer(source: &Config, bytes: &[u8]) -> Result<Option<Available>> {
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             || !matches!(update.size, Some(1..=MAX_ARCHIVE_BYTES))
         {
-            return Err("更新包大小或 SHA-256 校验信息无效。".into());
+            return Err(tr(
+                "更新包大小或 SHA-256 校验信息无效。",
+                "Invalid update package size or SHA-256 metadata.",
+            )
+            .into());
         }
     }
     Ok(found)
@@ -108,18 +140,30 @@ pub fn install(update: &Available, mut report: impl FnMut(Progress)) -> Result<(
 
 fn download(update: &Available, report: impl FnMut(Progress)) -> Result<File> {
     let agent = client(Duration::from_secs(600));
-    let mut response = agent
-        .get(&update.url)
-        .call()
-        .map_err(|_| "下载更新失败，请检查网络后重试。")?;
-    let mut archive = tempfile::tempfile().map_err(|_| "无法创建更新包临时文件。")?;
+    let mut response = agent.get(&update.url).call().map_err(|_| {
+        tr(
+            "下载更新失败，请检查网络后重试。",
+            "Update download failed. Check your connection and try again.",
+        )
+    })?;
+    let mut archive = tempfile::tempfile().map_err(|_| {
+        tr(
+            "无法创建更新包临时文件。",
+            "Could not create a temporary update file.",
+        )
+    })?;
     verify_copy(
         response.body_mut().as_reader(),
         &mut archive,
         update,
         report,
     )?;
-    archive.rewind().map_err(|_| "无法读取已校验的更新包。")?;
+    archive.rewind().map_err(|_| {
+        tr(
+            "无法读取已校验的更新包。",
+            "Could not read verified update package.",
+        )
+    })?;
     Ok(archive)
 }
 
@@ -129,11 +173,14 @@ fn verify_copy(
     update: &Available,
     mut report: impl FnMut(Progress),
 ) -> Result<()> {
-    let digest = update.sha256.as_deref().ok_or("缺少更新包校验值。")?;
+    let digest = update
+        .sha256
+        .as_deref()
+        .ok_or(tr("缺少更新包校验值。", "Missing update checksum."))?;
     let size = update
         .size
         .filter(|n| (1..=MAX_ARCHIVE_BYTES).contains(n))
-        .ok_or("更新包大小无效。")?;
+        .ok_or(tr("更新包大小无效。", "Invalid update package size."))?;
     let mut download = Download::new(digest, Some(size));
     let mut received = 0;
     let mut chunk = [0u8; 32 * 1024];
@@ -142,25 +189,38 @@ fn verify_copy(
             received,
             total: size,
         });
-        let n = input
-            .read(&mut chunk)
-            .map_err(|_| "更新包下载中断，请重试。")?;
+        let n = input.read(&mut chunk).map_err(|_| {
+            tr(
+                "更新包下载中断，请重试。",
+                "Update download interrupted. Try again.",
+            )
+        })?;
         if n == 0 {
             break;
         }
-        received = download
-            .update(&chunk[..n])
-            .map_err(|_| "下载内容超过更新清单声明的大小。")?;
-        output
-            .write_all(&chunk[..n])
-            .map_err(|_| "无法写入更新包，请检查可用磁盘空间。")?;
+        received = download.update(&chunk[..n]).map_err(|_| {
+            tr(
+                "下载内容超过更新清单声明的大小。",
+                "Download exceeds the size in the update manifest.",
+            )
+        })?;
+        output.write_all(&chunk[..n]).map_err(|_| {
+            tr(
+                "无法写入更新包，请检查可用磁盘空间。",
+                "Could not write update package. Check available disk space.",
+            )
+        })?;
     }
     if received == size {
         report(Progress::Verifying);
     }
-    download
-        .finish()
-        .map_err(|_| "更新包的大小或 SHA-256 不匹配，已终止安装。".to_string())
+    download.finish().map_err(|_| {
+        tr(
+            "更新包的大小或 SHA-256 不匹配，已终止安装。",
+            "Update size or SHA-256 mismatch. Installation stopped.",
+        )
+        .to_string()
+    })
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use super::collect_accounts;
 use crate::account::{Account, Hash, Result};
+use crate::language::text as tr;
 use data_encoding::BASE64;
 use ring::{aead, pbkdf2};
 use serde::Deserialize;
@@ -43,7 +44,11 @@ impl Service {
             .unwrap_or("TOTP")
             .eq_ignore_ascii_case("TOTP")
         {
-            return Err("仅支持标准 TOTP 账户。".into());
+            return Err(tr(
+                "仅支持标准 TOTP 账户。",
+                "Only standard TOTP accounts are supported.",
+            )
+            .into());
         }
         // 2FAS displays the editable service name and falls back from account to label.
         let issuer = [Some(self.name.as_str()), otp.issuer.as_deref()]
@@ -68,28 +73,58 @@ impl Service {
 }
 
 pub fn open(json: &[u8], password: &str) -> Result<Vec<Account>> {
-    let backup: Backup = serde_json::from_slice(json).map_err(|_| "2FAS Auth 备份结构无效。")?;
+    let backup: Backup = serde_json::from_slice(json).map_err(|_| {
+        tr(
+            "2FAS Auth 备份结构无效。",
+            "Invalid 2FAS Auth backup structure.",
+        )
+    })?;
     if backup.schema_version != 4 {
-        return Err("仅支持 2FAS Auth v4 备份。".into());
+        return Err(tr(
+            "仅支持 2FAS Auth v4 备份。",
+            "Only 2FAS Auth v4 backups are supported.",
+        )
+        .into());
     }
     let services = match (backup.services_encrypted, backup.reference) {
         (Some(encrypted), Some(reference)) => {
             // The reference and service list each have their own authenticated envelope.
             decrypt_record(&reference, password)?;
             let plain = decrypt_record(&encrypted, password)?;
-            serde_json::from_slice(&plain).map_err(|_| "2FAS Auth 备份中的账户数据无效。")?
+            serde_json::from_slice(&plain).map_err(|_| {
+                tr(
+                    "2FAS Auth 备份中的账户数据无效。",
+                    "Invalid account data in 2FAS Auth backup.",
+                )
+            })?
         }
-        (None, None) if password.is_empty() => {
-            backup.services.ok_or("2FAS Auth 备份缺少账户列表。")?
+        (None, None) if password.is_empty() => backup.services.ok_or(tr(
+            "2FAS Auth 备份缺少账户列表。",
+            "Missing account list in 2FAS Auth backup.",
+        ))?,
+        (None, None) => {
+            return Err(tr(
+                "这是无密码的 2FAS Auth 备份，请将密码留空后导入。",
+                "This 2FAS Auth backup is unprotected. Leave the password blank.",
+            )
+            .into());
         }
-        (None, None) => return Err("这是无密码的 2FAS Auth 备份，请将密码留空后导入。".into()),
-        _ => return Err("2FAS Auth 加密备份不完整。".into()),
+        _ => {
+            return Err(tr(
+                "2FAS Auth 加密备份不完整。",
+                "Incomplete encrypted 2FAS Auth backup.",
+            )
+            .into());
+        }
     };
     collect_accounts(&services, "2FAS Auth", Service::account)
 }
 
 fn decrypt_record(encoded: &str, password: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let invalid = "2FAS Auth 加密数据格式无效。";
+    let invalid = tr(
+        "2FAS Auth 加密数据格式无效。",
+        "Invalid encrypted 2FAS Auth data.",
+    );
     let mut parts = encoded.split(':');
     let (Some(data), Some(salt), Some(iv), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -114,7 +149,12 @@ fn decrypt_record(encoded: &str, password: &str) -> Result<Zeroizing<Vec<u8>>> {
     let cipher = aead::UnboundKey::new(&aead::AES_256_GCM, &*key).expect("32-byte AES key");
     let length = aead::LessSafeKey::new(cipher)
         .open_in_place(nonce, aead::Aad::empty(), &mut data)
-        .map_err(|_| "密码不正确，或文件已损坏。")?
+        .map_err(|_| {
+            tr(
+                "密码不正确，或文件已损坏。",
+                "Incorrect password or damaged file.",
+            )
+        })?
         .len();
     data.truncate(length);
     Ok(data)

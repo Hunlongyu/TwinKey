@@ -26,8 +26,7 @@
 
 <p align="center">
   <a href="https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip">Download for Windows</a> ·
-  <a href="https://github.com/Hunlongyu/TwinKey/releases">All downloads</a> ·
-  <a href="TODO.md">Roadmap</a>
+  <a href="https://github.com/Hunlongyu/TwinKey/releases">All downloads</a>
 </p>
 
 ## Highlights

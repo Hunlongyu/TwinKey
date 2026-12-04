@@ -1,5 +1,6 @@
 use nsh_core::{AccessibilityValue, TransformKind, prelude::*};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use twinkey_core::language::text as tr;
 
 #[cfg(target_os = "windows")]
 const FIGURES: &str = "Cascadia Mono, Consolas, monospace";
@@ -85,7 +86,7 @@ pub fn refresh_bar(clock: Signal<u64>, period: u32, accent: u32, track: u32) -> 
         .overflow_hidden()
         .accessible(true)
         .role(AccessibilityRole::Progressbar)
-        .label("验证码剩余有效时间")
+        .label(tr("验证码剩余有效时间", "Time until the code expires"))
         .accessibility_value(move || {
             Some(AccessibilityValue {
                 min: Some(0.),

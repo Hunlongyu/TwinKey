@@ -1,6 +1,7 @@
 use crate::{account::Result, vault::random};
 use keyring::{Entry, Error};
 use ring::{aead, hmac};
+use twinkey_core::language::text as tr;
 use zeroize::Zeroizing;
 
 const CONTEXT: &[u8] = b"TwinKey Unix vault v1";
@@ -10,7 +11,7 @@ fn entry(salt: &[u8; 16]) -> Result<Entry> {
         "io.github.hunlongyu.twinkey",
         &data_encoding::HEXLOWER.encode(salt),
     )
-    .map_err(|_| "无法访问系统密钥环。".into())
+    .map_err(|_| tr("无法访问系统密钥环。", "Could not access system keyring.").into())
 }
 
 pub fn bind(
@@ -19,22 +20,34 @@ pub fn bind(
     creating: bool,
 ) -> Result<Zeroizing<[u8; 32]>> {
     let entry = entry(salt)?;
-    let device = match entry.get_secret() {
-        Ok(bytes) => Zeroizing::new(bytes),
-        Err(Error::NoEntry) if creating => {
-            let bytes = Zeroizing::new(random::<32>()?);
-            entry
-                .set_secret(bytes.as_ref())
-                .map_err(|_| "无法向系统密钥环保存设备密钥，请先解锁密钥环。")?;
-            Zeroizing::new(bytes.to_vec())
-        }
-        Err(Error::NoEntry) => {
-            return Err("系统密钥环中找不到此账户库的设备密钥，请从加密备份恢复。".into());
-        }
-        Err(_) => return Err("无法读取设备密钥，请确认系统密钥环已运行并解锁。".into()),
-    };
+    let device =
+        match entry.get_secret() {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(Error::NoEntry) if creating => {
+                let bytes = Zeroizing::new(random::<32>()?);
+                entry.set_secret(bytes.as_ref()).map_err(|_| {
+                    tr(
+                        "无法向系统密钥环保存设备密钥，请先解锁密钥环。",
+                        "Could not save device key. Unlock the system keyring first.",
+                    )
+                })?;
+                Zeroizing::new(bytes.to_vec())
+            }
+            Err(Error::NoEntry) => {
+                return Err(tr(
+                    "系统密钥环中找不到此账户库的设备密钥，请从加密备份恢复。",
+                    "Device key missing from system keyring. Restore from an encrypted backup.",
+                )
+                .into());
+            }
+            Err(_) => return Err(tr(
+                "无法读取设备密钥，请确认系统密钥环已运行并解锁。",
+                "Could not read device key. Check that the system keyring is running and unlocked.",
+            )
+            .into()),
+        };
     if device.len() != 32 {
-        return Err("设备密钥格式无效。".into());
+        return Err(tr("设备密钥格式无效。", "Invalid device key format.").into());
     }
     let mac = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, password_key), &device);
     let mut key = Zeroizing::new([0; 32]);
@@ -54,14 +67,17 @@ pub fn seal(mut plain: Zeroizing<Vec<u8>>, key: &[u8; 32]) -> Result<Zeroizing<V
             aead::Aad::from(CONTEXT),
             &mut *plain,
         )
-        .map_err(|_| "无法加密账户库。")?;
+        .map_err(|_| tr("无法加密账户库。", "Could not encrypt vault."))?;
     plain.extend_from_slice(&nonce);
     Ok(plain)
 }
 
 pub fn open(bytes: Vec<u8>, key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(bytes);
-    let end = bytes.len().checked_sub(12).ok_or("账户库数据不完整。")?;
+    let end = bytes
+        .len()
+        .checked_sub(12)
+        .ok_or(tr("账户库数据不完整。", "Incomplete vault data."))?;
     let (ciphertext, nonce) = bytes.split_at_mut(end);
     let len = cipher(key)
         .open_in_place(
@@ -69,7 +85,12 @@ pub fn open(bytes: Vec<u8>, key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
             aead::Aad::from(CONTEXT),
             ciphertext,
         )
-        .map_err(|_| "密码不正确或账户库已损坏。")?
+        .map_err(|_| {
+            tr(
+                "密码不正确或账户库已损坏。",
+                "Incorrect password or damaged vault.",
+            )
+        })?
         .len();
     bytes.truncate(len);
     Ok(bytes)

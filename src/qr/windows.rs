@@ -2,11 +2,17 @@ use crate::account::Result;
 use clipboard_win::{Clipboard, formats, raw};
 use image::{DynamicImage, ImageFormat, ImageReader};
 use std::io::Cursor;
+use twinkey_core::language::text as tr;
 use twinkey_core::qr::limits;
 #[cfg(test)]
 use twinkey_core::qr::scan;
 
-const IMAGE_ERROR: &str = "图片格式无效或超过 4096 × 4096，请裁切二维码后重试。";
+fn image_error() -> &'static str {
+    tr(
+        "图片格式无效或超过 4096 × 4096，请裁切二维码后重试。",
+        "Invalid image format or larger than 4096 × 4096. Crop the QR code and try again.",
+    )
+}
 // A packed 4096 × 4096 BGRA screenshot plus its DIB header and palette.
 const CLIPBOARD_LIMIT: usize = 65 * 1024 * 1024;
 
@@ -31,32 +37,40 @@ pub(super) fn clipboard_has_image() -> bool {
 }
 
 pub(super) fn read_clipboard_image() -> Result<DynamicImage> {
-    let mut error = "剪贴板中没有图片，请先复制二维码图片或截图。";
+    let mut error = tr(
+        "剪贴板中没有图片，请先复制二维码图片或截图。",
+        "Copy a QR image or screenshot to the clipboard first.",
+    );
     let sequence = clipboard_win::seq_num();
     for (format, encoding) in clipboard_formats().filter(|(id, _)| raw::is_format_avail(*id)) {
         let bytes = {
-            let _clipboard = Clipboard::new_attempts(12).map_err(|_| "剪贴板正被占用，请重试。")?;
+            let _clipboard = Clipboard::new_attempts(12)
+                .map_err(|_| tr("剪贴板正被占用，请重试。", "Clipboard is busy. Try again."))?;
             if clipboard_win::seq_num() != sequence {
-                return Err("剪贴板内容已更改，请重试。".into());
+                return Err(tr(
+                    "剪贴板内容已更改，请重试。",
+                    "Clipboard contents changed. Try again.",
+                )
+                .into());
             }
             let Some(size) = raw::size(format) else {
-                error = "无法读取剪贴板图片。";
+                error = tr("无法读取剪贴板图片。", "Could not read clipboard image.");
                 continue;
             };
             if size.get() > CLIPBOARD_LIMIT {
-                error = IMAGE_ERROR;
+                error = image_error();
                 continue;
             }
             let mut bytes = Vec::with_capacity(size.get());
             if raw::get_vec(format, &mut bytes).is_err() {
-                error = "无法读取剪贴板图片。";
+                error = tr("无法读取剪贴板图片。", "Could not read clipboard image.");
                 continue;
             }
             bytes
         };
         match decode_clipboard(encoding, &bytes) {
             Ok(image) => return Ok(image),
-            Err(_) => error = IMAGE_ERROR,
+            Err(_) => error = image_error(),
         }
     }
     Err(error.into())

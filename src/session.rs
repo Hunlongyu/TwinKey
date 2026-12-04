@@ -4,6 +4,7 @@ use crate::system_auth::{Challenge, HelloProof};
 use arboard::SetExtApple;
 #[cfg(target_os = "linux")]
 use arboard::SetExtLinux;
+use twinkey_core::language::text as tr;
 #[cfg(windows)]
 type ClipboardReceipt = std::num::NonZeroU32;
 #[cfg(unix)]
@@ -70,7 +71,11 @@ impl Session {
 
     pub fn setup_password(&mut self) -> Result<()> {
         if self.locked_source()? != LocalFile::New {
-            return Err("账户库已存在，请重新解锁。".into());
+            return Err(tr(
+                "账户库已存在，请重新解锁。",
+                "Vault already exists. Unlock it again.",
+            )
+            .into());
         }
         self.mode = Mode::Password(None);
         self.active = Instant::now();
@@ -79,7 +84,11 @@ impl Session {
 
     fn locked_source(&self) -> Result<LocalFile> {
         if !matches!(self.mode, Mode::Locked) {
-            return Err("账户库状态已更改，请重新解锁。".into());
+            return Err(tr(
+                "账户库状态已更改，请重新解锁。",
+                "Vault state changed. Unlock it again.",
+            )
+            .into());
         }
         vault::inspect(&self.location.file)
     }
@@ -88,7 +97,11 @@ impl Session {
     pub fn finish_hello(&mut self, saved: Option<Challenge>, proof: HelloProof) -> Result<()> {
         let source = saved.map_or(LocalFile::New, LocalFile::Hello);
         if self.locked_source()? != source || saved.is_some_and(|c| c != proof.challenge) {
-            return Err("账户库与本次 Windows Hello 凭据不匹配。".into());
+            return Err(tr(
+                "账户库与本次 Windows Hello 凭据不匹配。",
+                "Windows Hello credential does not match this vault.",
+            )
+            .into());
         }
         self.open_local(
             source,
@@ -104,18 +117,26 @@ impl Session {
             self.lock();
         }
         let Mode::Password(saved_salt) = self.mode else {
-            return Err("请重新打开账户库解锁页。".into());
+            return Err(tr(
+                "请重新打开账户库解锁页。",
+                "Reopen the vault unlock screen.",
+            )
+            .into());
         };
         let source = saved_salt.map_or(LocalFile::New, LocalFile::Password);
         if vault::inspect(&self.location.file)? != source {
-            return Err("账户库已更改，请重新验证。".into());
+            return Err(tr("账户库已更改，请重新验证。", "Vault changed. Verify again.").into());
         }
         let salt = match saved_salt {
             Some(salt) => salt,
             None => {
                 vault::validate_local_password(password)?;
                 if Some(password) != confirmation {
-                    return Err("两次输入的账户库密码不一致。".into());
+                    return Err(tr(
+                        "两次输入的账户库密码不一致。",
+                        "Vault passwords do not match.",
+                    )
+                    .into());
                 }
                 vault::random()?
             }
@@ -154,10 +175,18 @@ impl Session {
     }
     fn binding(&self) -> Result<&LocalKey> {
         let Mode::Open(key) = &self.mode else {
-            return Err("请先创建或解锁账户库。".into());
+            return Err(tr(
+                "请先创建或解锁账户库。",
+                "Create or unlock your vault first.",
+            )
+            .into());
         };
         if self.idle() {
-            return Err("账户库已锁定，请重新解锁。".into());
+            return Err(tr(
+                "账户库已锁定，请重新解锁。",
+                "Vault locked. Unlock it again.",
+            )
+            .into());
         }
         Ok(key)
     }
@@ -212,12 +241,13 @@ impl Session {
     pub fn copy(&mut self, id: u64) -> Result<()> {
         #[cfg(unix)]
         return self.copy_with(id, |code| {
-            let mut owner = arboard::Clipboard::new().map_err(|_| "无法打开系统剪贴板。")?;
+            let mut owner = arboard::Clipboard::new()
+                .map_err(|_| tr("无法打开系统剪贴板。", "Could not open system clipboard."))?;
             owner
                 .set()
                 .exclude_from_history()
                 .text(code)
-                .map_err(|_| "复制失败，请重试。")?;
+                .map_err(|_| tr("复制失败，请重试。", "Could not copy. Try again."))?;
             Ok(Some(ClipboardReceipt {
                 owner,
                 code: zeroize::Zeroizing::new(code.to_owned()),
@@ -226,8 +256,9 @@ impl Session {
         #[cfg(windows)]
         self.copy_with(id, |code| {
             let _guard = clipboard_win::Clipboard::new_attempts(12)
-                .map_err(|_| "剪贴板正被占用，请重试。")?;
-            clipboard_win::raw::set_string(code).map_err(|_| "复制失败，请重试。")?;
+                .map_err(|_| tr("剪贴板正被占用，请重试。", "Clipboard is busy. Try again."))?;
+            clipboard_win::raw::set_string(code)
+                .map_err(|_| tr("复制失败，请重试。", "Could not copy. Try again."))?;
             Ok(clipboard_win::seq_num())
         })
     }
@@ -237,13 +268,17 @@ impl Session {
         write: impl FnOnce(&str) -> Result<Option<ClipboardReceipt>>,
     ) -> Result<()> {
         if self.idle() {
-            return Err("账户库已锁定，请重新解锁。".into());
+            return Err(tr(
+                "账户库已锁定，请重新解锁。",
+                "Vault locked. Unlock it again.",
+            )
+            .into());
         }
         let a = self
             .accounts
             .iter()
             .find(|a| a.id == id)
-            .ok_or("找不到账户。")?;
+            .ok_or(tr("找不到账户。", "Account not found."))?;
         let time = now();
         self.clipboard = write(&a.code(time))?.map(|seq| {
             (
@@ -258,7 +293,12 @@ impl Session {
             }
             Ok(())
         })
-        .map_err(|e| format!("验证码已复制，次数未保存。{e}"))
+        .map_err(|e| {
+            twinkey_core::localized_format!(
+                "验证码已复制，次数未保存。{e}",
+                "Code copied, but the copy count could not be saved. {e}"
+            )
+        })
     }
     pub fn clear_clipboard(&mut self, force: bool) {
         #[cfg(unix)]
@@ -281,17 +321,21 @@ impl Session {
     }
     pub fn export(&self, path: &Path, password: &str) -> Result<()> {
         if !matches!(self.mode, Mode::Open(_)) {
-            return Err("请先解锁个人账户库。".into());
+            return Err(tr("请先解锁个人账户库。", "Unlock your vault first.").into());
         }
         if self.idle() {
-            return Err("请重新解锁账户库。".into());
+            return Err(tr("请重新解锁账户库。", "Unlock your vault again.").into());
         }
         if path
             .canonicalize()
             .ok()
             .is_some_and(|p| self.location.file.canonicalize().ok().as_ref() == Some(&p))
         {
-            return Err("请选择账户库以外的备份位置。".into());
+            return Err(tr(
+                "请选择账户库以外的备份位置。",
+                "Choose a backup location outside the vault.",
+            )
+            .into());
         }
         vault::write(path, &Key::create(password)?, &self.accounts, false)
     }
@@ -310,7 +354,7 @@ impl Session {
         load: impl FnOnce() -> Result<Vec<Account>>,
     ) -> Result<usize> {
         if !matches!(self.mode, Mode::Open(_)) || self.idle() {
-            return Err("请先解锁账户库。".into());
+            return Err(tr("请先解锁账户库。", "Unlock your vault first.").into());
         }
         let incoming = load()?;
         let mut added = 0;

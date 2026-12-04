@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "twinkey-android"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "jni 0.22.4",
  "ndk-context",

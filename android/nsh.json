@@ -1,13 +1,13 @@
 {
   "name": "TwinKey",
   "id": "io.github.hunlongyu.twinkey",
-  "version": "0.2.3",
-  "build": 3,
+  "version": "0.2.4",
+  "build": 4,
   "rust": ".",
   "root": "App",
   "icon": "build/twinkey.png",
   "appearance": "light",
-  "capabilities": {},
+  "capabilities": { "openUrl": { "schemes": ["https"] } },
   "android": {
     "targetSdk": 35,
     "libraries": [

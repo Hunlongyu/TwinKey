@@ -4,6 +4,7 @@ use std::{
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
 };
+use twinkey_core::language::text as tr;
 
 use data_encoding::HEXLOWER;
 use ring::digest::{self, SHA256};
@@ -35,7 +36,9 @@ pub fn install(archive: File) -> Result<(), String> {
         let exe = std::env::current_exe()?;
         install_at(archive, &exe, &record_path(&exe)?)
     };
-    run().map_err(|e| format!("无法安装更新：{e}"))
+    run().map_err(|e| {
+        twinkey_core::localized_format!("无法安装更新：{e}", "Could not install update: {e}")
+    })
 }
 
 /// A mapped Windows image can only be removed after the previous process exits.
@@ -48,7 +51,10 @@ pub fn cleanup() {
 }
 
 fn record_path(exe: &Path) -> InstallResult<PathBuf> {
-    let appdata = std::env::var_os("LOCALAPPDATA").ok_or("无法确定 Windows 本地数据目录。")?;
+    let appdata = std::env::var_os("LOCALAPPDATA").ok_or(tr(
+        "无法确定 Windows 本地数据目录。",
+        "Could not locate Windows local data directory.",
+    ))?;
     let key = digest::digest(&SHA256, exe.canonicalize()?.as_os_str().as_encoded_bytes());
     Ok(PathBuf::from(appdata)
         .join("TwinKey")
@@ -58,7 +64,11 @@ fn record_path(exe: &Path) -> InstallResult<PathBuf> {
 fn unpack(archive: File, stage: &Path) -> InstallResult<()> {
     let mut zip = ZipArchive::new(archive)?;
     if zip.len() != 2 {
-        return Err("更新包必须包含程序和第三方声明两个文件。".into());
+        return Err(tr(
+            "更新包必须包含程序和第三方声明两个文件。",
+            "The update must contain the executable and third-party notices.",
+        )
+        .into());
     }
     zip.validate_header_consistency()?;
     for i in 0..zip.len() {
@@ -66,16 +76,26 @@ fn unpack(archive: File, stage: &Path) -> InstallResult<()> {
         let (name, limit) = match entry.name_raw() {
             b"twinkey.exe" => (PROGRAM, MAX_PROGRAM),
             b"THIRD-PARTY-NOTICES.txt" => (NOTICES, MAX_NOTICES),
-            _ => return Err("更新包包含未知文件。".into()),
+            _ => {
+                return Err(tr(
+                    "更新包包含未知文件。",
+                    "Update package contains unknown files.",
+                )
+                .into());
+            }
         };
         let file_type = entry.unix_mode().unwrap_or(0) & 0o170000;
         let size = entry.size();
         if !entry.is_file() || !matches!(file_type, 0 | 0o100000) || !(1..=limit).contains(&size) {
-            return Err("更新包文件类型或大小异常。".into());
+            return Err(tr(
+                "更新包文件类型或大小异常。",
+                "Unexpected file type or size in update.",
+            )
+            .into());
         }
         let mut output = File::create_new(stage.join(name))?;
         if io::copy(&mut entry.take(size + 1), &mut output)? != size {
-            return Err("更新包解压长度异常。".into());
+            return Err(tr("更新包解压长度异常。", "Unexpected unpacked update size.").into());
         }
         output.sync_all()?;
     }
@@ -88,7 +108,11 @@ fn unpack(archive: File, stage: &Path) -> InstallResult<()> {
     let mut header = [0; 26];
     exe.read_exact(&mut header)?;
     if &dos[..2] != b"MZ" || &header[..6] != b"PE\0\0\x64\x86" || header[24..] != [0x0b, 0x02] {
-        return Err("更新包缺少有效的 Windows x64 程序。".into());
+        return Err(tr(
+            "更新包缺少有效的 Windows x64 程序。",
+            "Missing valid Windows x64 executable in update.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -138,9 +162,13 @@ fn cleanup_at(exe: &Path, record: &Path) -> InstallResult<()> {
     let suffix = pending
         .filename
         .strip_prefix(BACKUP_PREFIX)
-        .ok_or("更新记录无效。")?;
+        .ok_or(tr("更新记录无效。", "Invalid update record."))?;
     if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("更新记录中的备份名无效。".into());
+        return Err(tr(
+            "更新记录中的备份名无效。",
+            "Invalid backup name in update record.",
+        )
+        .into());
     }
     let backup = exe.with_file_name(&pending.filename);
     match open_for_cleanup(&backup) {
@@ -159,7 +187,10 @@ fn cleanup_at(exe: &Path, record: &Path) -> InstallResult<()> {
 }
 
 fn install_at(archive: File, exe: &Path, record: &Path) -> InstallResult<()> {
-    let parent = exe.parent().ok_or("无法确定程序目录。")?;
+    let parent = exe.parent().ok_or(tr(
+        "无法确定程序目录。",
+        "Could not locate application directory.",
+    ))?;
     let stage = Builder::new()
         .prefix(".twinkey-update-")
         .tempdir_in(parent)?;
@@ -171,13 +202,23 @@ fn install_at(archive: File, exe: &Path, record: &Path) -> InstallResult<()> {
             fs::copy(&notices, &old_notices)?;
             true
         }
-        Ok(_) => return Err("声明文件位置已被占用。".into()),
+        Ok(_) => {
+            return Err(tr(
+                "声明文件位置已被占用。",
+                "The notices file location is already occupied.",
+            )
+            .into());
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
 
     if !fs::symlink_metadata(exe)?.is_file() {
-        return Err("当前程序不是普通文件。".into());
+        return Err(tr(
+            "当前程序不是普通文件。",
+            "The current executable is not a regular file.",
+        )
+        .into());
     }
     let backup = Builder::new()
         .prefix(BACKUP_PREFIX)
@@ -187,11 +228,14 @@ fn install_at(archive: File, exe: &Path, record: &Path) -> InstallResult<()> {
         filename: backup
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or("备份名无效。")?
+            .ok_or(tr("备份名无效。", "Invalid backup name."))?
             .into(),
         sha256: file_digest(&File::open(exe)?)?,
     };
-    let state_dir = record.parent().ok_or("无法确定更新记录目录。")?;
+    let state_dir = record.parent().ok_or(tr(
+        "无法确定更新记录目录。",
+        "Could not locate update record directory.",
+    ))?;
     fs::create_dir_all(state_dir)?;
     let mut new_record = NamedTempFile::new_in(state_dir)?;
     serde_json::to_writer(&mut new_record, &pending)?;
@@ -201,9 +245,12 @@ fn install_at(archive: File, exe: &Path, record: &Path) -> InstallResult<()> {
     let _ = cleanup_at(exe, record);
     // Keep the writer open. A concurrent launch requesting exclusive deletion
     // cannot mistake our still-empty backup reservation for a stale record.
-    let record_handle = new_record
-        .persist_noclobber(record)
-        .map_err(|_| "更新记录正被占用，或无法写入。")?;
+    let record_handle = new_record.persist_noclobber(record).map_err(|_| {
+        tr(
+            "更新记录正被占用，或无法写入。",
+            "Update record is busy or cannot be written.",
+        )
+    })?;
     let backup = backup.keep()?;
     let new_notices = stage.path().join(NOTICES);
     let install_notices = if had_notices {
@@ -238,8 +285,7 @@ fn install_at(archive: File, exe: &Path, record: &Path) -> InstallResult<()> {
         };
         if restore_exe.is_err() || restore_notices.is_err() {
             let retained = stage.keep();
-            return Err(format!(
-                "更新失败（{e}）。原程序备份位于 {}，声明备份目录为 {}。",
+            return Err(twinkey_core::localized_format!("更新失败（{e}）。原程序备份位于 {}，声明备份目录为 {}。", "Update failed ({e}). Original executable backup: {}. Notices backup directory: {}.",
                 backup.display(),
                 retained.display()
             )
@@ -259,7 +305,10 @@ fn restore_program(exe: &Path, backup: &Path, expected_hash: &str) -> io::Result
         return Ok(());
     }
     if file_digest(&File::open(backup)?)? != expected_hash {
-        return Err(io::Error::other("备份与原程序不符。"));
+        return Err(io::Error::other(tr(
+            "备份与原程序不符。",
+            "Backup does not match the original application.",
+        )));
     }
     move_new(backup, exe)
 }

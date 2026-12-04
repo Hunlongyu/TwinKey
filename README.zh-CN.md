@@ -26,8 +26,7 @@
 
 <p align="center">
   <a href="https://github.com/Hunlongyu/TwinKey/releases/latest/download/TwinKey-windows-x64.zip">下载 Windows 便携版</a> ·
-  <a href="https://github.com/Hunlongyu/TwinKey/releases">所有下载</a> ·
-  <a href="TODO.md">功能与待办</a>
+  <a href="https://github.com/Hunlongyu/TwinKey/releases">所有下载</a>
 </p>
 
 ## 特点

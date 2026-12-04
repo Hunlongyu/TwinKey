@@ -1,4 +1,5 @@
 use crate::account::{Account, Hash, Result};
+use crate::language::text as tr;
 use crate::vault::{MAX_ACCOUNTS, argon2id_key};
 use aegis::aegis256::Aegis256;
 use ring::aead;
@@ -36,7 +37,11 @@ struct StratumAuthenticator {
 impl StratumAuthenticator {
     fn account(&self) -> Result<Account> {
         if self.kind != 2 {
-            return Err("仅支持标准 TOTP 账户。".into());
+            return Err(tr(
+                "仅支持标准 TOTP 账户。",
+                "Only standard TOTP accounts are supported.",
+            )
+            .into());
         }
         let mut account = self.token.account()?;
         account.copies = self.copy_count.unwrap_or(0);
@@ -60,13 +65,17 @@ impl Token {
         let issuer = self.issuer.trim();
         // 2FAGuard switches to Steam's five-character code based on the issuer alone.
         if self.issuer.eq_ignore_ascii_case("Steam") {
-            return Err("暂不支持 Steam Guard 的五字符验证码。".into());
+            return Err(tr(
+                "暂不支持 Steam Guard 的五字符验证码。",
+                "Five-character Steam Guard codes are unsupported.",
+            )
+            .into());
         }
         let hash = match self.algorithm.unwrap_or(0) {
             0 => Hash::SHA1,
             1 => Hash::SHA256,
             2 => Hash::SHA512,
-            _ => return Err("不支持此验证码算法。".into()),
+            _ => return Err(tr("不支持此验证码算法。", "Unsupported code algorithm.").into()),
         };
         let name = self.username.as_deref().unwrap_or("").trim();
         Account::manual(
@@ -89,28 +98,41 @@ impl Token {
 }
 
 pub fn open_guard(data: &mut [u8], password: &str) -> Result<Vec<Account>> {
-    let truncated = "2FAGuard 备份不完整。";
+    let truncated = tr("2FAGuard 备份不完整。", "Incomplete 2FAGuard backup.");
     let (salt, rest) = data.split_first_chunk_mut::<16>().ok_or(truncated)?;
     let (nonce, sealed) = rest.split_first_chunk_mut::<32>().ok_or(truncated)?;
     let (payload, tag) = sealed.split_last_chunk_mut::<32>().ok_or(truncated)?;
     let key = argon2id_key(password, salt, 67_108, 1)?;
     Aegis256::<32>::new(&key, nonce)
         .decrypt_in_place(payload, tag, &[])
-        .map_err(|_| "密码不正确，或文件已损坏。")?;
+        .map_err(|_| {
+            tr(
+                "密码不正确，或文件已损坏。",
+                "Incorrect password or damaged file.",
+            )
+        })?;
     decode_guard_accounts(payload)
 }
 
 fn decode_guard_accounts(payload: &[u8]) -> Result<Vec<Account>> {
-    let backup: GuardBackup =
-        serde_json::from_slice(payload).map_err(|_| "2FAGuard 备份中的账户数据无效。")?;
+    let backup: GuardBackup = serde_json::from_slice(payload).map_err(|_| {
+        tr(
+            "2FAGuard 备份中的账户数据无效。",
+            "Invalid account data in 2FAGuard backup.",
+        )
+    })?;
     if backup.version != 1 {
-        return Err("仅支持 2FAGuard v1 备份。".into());
+        return Err(tr(
+            "仅支持 2FAGuard v1 备份。",
+            "Only 2FAGuard v1 backups are supported.",
+        )
+        .into());
     }
     collect_accounts(&backup.tokens, "2FAGuard", Token::account)
 }
 
 pub fn open_stratum(data: &mut [u8], password: &str) -> Result<Vec<Account>> {
-    let truncated = "Stratum 备份不完整。";
+    let truncated = tr("Stratum 备份不完整。", "Incomplete Stratum backup.");
     let (salt, rest) = data.split_first_chunk_mut::<16>().ok_or(truncated)?;
     let (iv, sealed) = rest.split_first_chunk_mut::<12>().ok_or(truncated)?;
     if sealed.len() < aead::AES_256_GCM.tag_len() {
@@ -124,13 +146,22 @@ pub fn open_stratum(data: &mut [u8], password: &str) -> Result<Vec<Account>> {
             aead::Aad::empty(),
             sealed,
         )
-        .map_err(|_| "密码不正确，或文件已损坏。")?;
+        .map_err(|_| {
+            tr(
+                "密码不正确，或文件已损坏。",
+                "Incorrect password or damaged file.",
+            )
+        })?;
     decode_stratum_accounts(plain)
 }
 
 fn decode_stratum_accounts(plain: &[u8]) -> Result<Vec<Account>> {
-    let backup: StratumBackup =
-        serde_json::from_slice(plain).map_err(|_| "Stratum 备份中的账户数据无效。")?;
+    let backup: StratumBackup = serde_json::from_slice(plain).map_err(|_| {
+        tr(
+            "Stratum 备份中的账户数据无效。",
+            "Invalid account data in Stratum backup.",
+        )
+    })?;
     collect_accounts(
         &backup.authenticators,
         "Stratum",
@@ -144,13 +175,19 @@ fn collect_accounts<T>(
     convert: impl Fn(&T) -> Result<Account>,
 ) -> Result<Vec<Account>> {
     if tokens.len() > MAX_ACCOUNTS {
-        return Err("账户数量超过上限。".into());
+        return Err(tr("账户数量超过上限。", "Account limit exceeded.").into());
     }
     tokens
         .iter()
         .enumerate()
         .map(|(i, token)| {
-            convert(token).map_err(|e| format!("{source} 第 {} 个账户无法导入。{e}", i + 1))
+            convert(token).map_err(|e| {
+                crate::localized_format!(
+                    "{source} 第 {} 个账户无法导入。{e}",
+                    "{source} account {} could not be imported. {e}",
+                    i + 1
+                )
+            })
         })
         .collect()
 }

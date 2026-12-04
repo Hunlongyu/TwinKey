@@ -1,4 +1,5 @@
 use crate::icon::AccountIcon;
+use crate::language::text as tr;
 use data_encoding::BASE32_NOPAD;
 use percent_encoding::percent_decode_str;
 use ring::{
@@ -23,7 +24,11 @@ impl Hash {
             "SHA1" => Ok(Self::SHA1),
             "SHA256" => Ok(Self::SHA256),
             "SHA512" => Ok(Self::SHA512),
-            _ => Err("仅支持 SHA1、SHA256 和 SHA512。".into()),
+            _ => Err(tr(
+                "仅支持 SHA1、SHA256 和 SHA512。",
+                "Supported algorithms are SHA1, SHA256 and SHA512.",
+            )
+            .into()),
         }
     }
 }
@@ -46,9 +51,12 @@ pub struct Account {
 
 pub fn fresh_id() -> Result<u64> {
     let mut bytes = [0; 8];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| "系统随机数不可用。")?;
+    SystemRandom::new().fill(&mut bytes).map_err(|_| {
+        tr(
+            "系统随机数不可用。",
+            "System random number generator unavailable.",
+        )
+    })?;
     Ok(u64::from_le_bytes(bytes))
 }
 
@@ -65,7 +73,12 @@ impl Account {
         clean.make_ascii_uppercase();
         let secret = BASE32_NOPAD
             .decode(clean.trim_end_matches('=').as_bytes())
-            .map_err(|_| "密钥格式有误。请输入 Base32 字母 A–Z 和数字 2–7。")?;
+            .map_err(|_| {
+                tr(
+                    "密钥格式有误。请输入 Base32 字母 A–Z 和数字 2–7。",
+                    "Invalid key. Use Base32 letters A–Z and digits 2–7.",
+                )
+            })?;
         let account = Self {
             id: fresh_id()?,
             issuer: issuer.trim().into(),
@@ -84,32 +97,52 @@ impl Account {
 
     pub fn validate(&self) -> Result<()> {
         if self.issuer.trim().is_empty() || self.name.trim().is_empty() {
-            return Err("请填写服务名称和账户名。".into());
+            return Err(tr(
+                "请填写服务名称和账户名。",
+                "Enter a service name and account name.",
+            )
+            .into());
         }
         if [&self.issuer, &self.name]
             .iter()
             .any(|s| s.chars().count() > 160 || s.chars().any(char::is_control))
         {
-            return Err("服务名称和账户名最多 160 个字符，且不能含控制字符。".into());
+            return Err(tr("服务名称和账户名最多 160 个字符，且不能含控制字符。", "Service and account names must be at most 160 characters and contain no control characters.").into());
         }
         if self.secret.is_empty() || self.secret.len() > 512 {
-            return Err("请输入有效的 Base32 密钥（最多 512 字节）。".into());
+            return Err(tr(
+                "请输入有效的 Base32 密钥（最多 512 字节）。",
+                "Enter a valid Base32 key of up to 512 bytes.",
+            )
+            .into());
         }
         if ![6, 8].contains(&self.digits) || !(1..=300).contains(&self.period) {
-            return Err("验证码支持 6 或 8 位，有效期为 1–300 秒。".into());
+            return Err(tr(
+                "验证码支持 6 或 8 位，有效期为 1–300 秒。",
+                "Use 6 or 8 digits and a period of 1–300 seconds.",
+            )
+            .into());
         }
         Ok(())
     }
 
     pub fn from_uri(value: &str) -> Result<Self> {
-        let uri =
-            url::Url::parse(value.trim()).map_err(|_| "请输入完整的 otpauth://totp/ 链接。")?;
+        let uri = url::Url::parse(value.trim()).map_err(|_| {
+            tr(
+                "请输入完整的 otpauth://totp/ 链接。",
+                "Enter a complete otpauth://totp/ link.",
+            )
+        })?;
         if uri.scheme() != "otpauth" || uri.host_str() != Some("totp") {
-            return Err("此导入入口支持标准 otpauth://totp/ 账户链接。".into());
+            return Err(tr(
+                "此导入入口支持标准 otpauth://totp/ 账户链接。",
+                "Enter a standard otpauth://totp/ account link.",
+            )
+            .into());
         }
         let label = percent_decode_str(uri.path().trim_start_matches('/'))
             .decode_utf8()
-            .map_err(|_| "账户标签编码无效。")?;
+            .map_err(|_| tr("账户标签编码无效。", "Invalid account label encoding."))?;
         let (prefix, name) = label.split_once(':').unwrap_or(("", &label));
         let (mut issuer, mut key, mut hash, mut digits, mut period) = (
             prefix.to_owned(),
@@ -123,8 +156,16 @@ impl Account {
                 "issuer" if !v.is_empty() => issuer = v.into_owned(),
                 "secret" => *key = v.into_owned(),
                 "algorithm" => hash = Hash::parse(&v)?,
-                "digits" => digits = v.parse().map_err(|_| "位数无效。")?,
-                "period" => period = v.parse().map_err(|_| "有效期无效。")?,
+                "digits" => {
+                    digits = v
+                        .parse()
+                        .map_err(|_| tr("位数无效。", "Invalid number of digits."))?
+                }
+                "period" => {
+                    period = v
+                        .parse()
+                        .map_err(|_| tr("有效期无效。", "Invalid period."))?
+                }
                 _ => (),
             }
         }
