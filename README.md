@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" width="860" alt="TwinKey on Windows: empty vault and account list with live codes">
+  <img src="docs/preview.png" width="860" alt="TwinKey on Windows: account list with live codes and the vault settings page">
 </p>
 
 <p align="center">

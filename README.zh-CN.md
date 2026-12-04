@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/preview.png" width="860" alt="TwinKey Windows 界面：空账户库与带实时验证码的账户列表">
+  <img src="docs/preview.png" width="860" alt="TwinKey Windows 界面：带实时验证码的账户列表与账户库设置">
 </p>
 
 <p align="center">

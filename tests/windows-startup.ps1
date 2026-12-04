@@ -121,9 +121,12 @@ function Wait-ForVaultWindow($process) {
     do {
         $process.Refresh()
         if ($process.HasExited) { throw "TwinKey exited before displaying the vault (exit $($process.ExitCode))." }
-        if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.MainWindowTitle -eq 'TwinKey · 双钥') {
+        if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
             if (Find-Control $window '添加账户' ([Windows.Automation.ControlType]::Button)) { return $window }
+            if (Find-Control $window '设置账户库密码' ([Windows.Automation.ControlType]::Button)) {
+                Press '设置账户库密码'
+            }
             if (Find-Control $window '账户库密码' ([Windows.Automation.ControlType]::Edit)) {
                 Fill '账户库密码' $testVaultPassword
                 if (Find-Control $window '确认账户库密码' ([Windows.Automation.ControlType]::Edit)) {
@@ -245,6 +248,9 @@ try {
     Press '确认删除'
     if (Find-Control $window '复制 Renamed 验证码' ([Windows.Automation.ControlType]::Button)) { throw 'Confirmed deletion left the account visible.' }
     Press '账户库'
+    $null = Wait-Control '恢复加密备份' ([Windows.Automation.ControlType]::Button)
+    Start-Sleep -Milliseconds 900
+    Save-Screenshot 'vault.png'
     if (!(Find-Control $window '恢复加密备份' ([Windows.Automation.ControlType]::Button))) { throw 'Backup controls missing.' }
     Press '导出加密备份'
     $null = Wait-Control '备份密码' ([Windows.Automation.ControlType]::Edit)
