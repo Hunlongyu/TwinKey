@@ -61,9 +61,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           "ANDROID_NDK_HOME=$env:ANDROID_HOME/ndk/28.2.13676358" >> $env:GITHUB_ENV
-          gh release download v0.8.0 -R longbridge/nsh -p nsh-windows-x86_64.zip -D $env:RUNNER_TEMP
+          gh release download v0.8.1 -R longbridge/nsh -p nsh-windows-x86_64.zip -D $env:RUNNER_TEMP
           $zip = "$env:RUNNER_TEMP/nsh-windows-x86_64.zip"
-          if ((Get-FileHash $zip).Hash -ne 'fb6fcd2b3822572dfbfe55170c3b1013b41209948bc19a164e53e102bd5d5761') { throw 'NSH checksum mismatch' }
+          if ((Get-FileHash $zip).Hash -ne '8f9f818b5fa36c576adc910689842fe241c919b59fe4fff51d45caacda79d274') { throw 'NSH checksum mismatch' }
           Expand-Archive $zip "$env:RUNNER_TEMP/nsh-cli"
           $nsh = (Get-ChildItem "$env:RUNNER_TEMP/nsh-cli" -Recurse -File -Filter nsh.exe | Select-Object -First 1).FullName
           & $nsh component add android
