@@ -15,7 +15,7 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/TwinKeyTheme">
         <meta-data android:name="com.longbridge.nsh.RUST" android:value="true" />
         <!-- Serves the app's own files to the apps that open them
             (`SystemUi.openPath`): the authority matches what

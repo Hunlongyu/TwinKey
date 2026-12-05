@@ -1,3 +1,4 @@
+use crate::settings;
 use crate::{
     account::{Account, Hash, Result},
     design::*,
@@ -62,6 +63,7 @@ enum UpdateStatus {
 #[derive(Clone, Copy)]
 struct Ui {
     english: Signal<bool>,
+    theme: Signal<Appearance>,
     owner: Owner,
     session: Stored<Session>,
     logos: Stored<Logos>,
@@ -226,8 +228,8 @@ impl Ui {
                     Ok(Some(update)) => {
                         if self.page.get_untracked() == Page::Home {
                             self.toaster.show(twinkey_core::localized_format!(
-                                "TwinKey {} 可更新，请在「账户库」中查看。",
-                                "TwinKey {} is available. Open the Vault tab for details.",
+                                "TwinKey {} 可更新，请在「设置」中查看。",
+                                "TwinKey {} is available. Open the Settings tab for details.",
                                 update.version
                             ));
                         }
@@ -318,13 +320,13 @@ pub fn title_bar() -> View {
         center()
             .w(px(44.))
             .h(px(36.))
-            .hover(move |s| s.bg(rgb(hover)))
+            .hover(move |s| s.bg(hover))
             .child(icon(glyph, 14., ACCENT_DARK))
     };
     row()
         .h(px(36.))
         .flex_shrink_0()
-        .bg(rgb(HEADER))
+        .bg(HEADER)
         .child(
             row()
                 .flex_1()
@@ -341,7 +343,7 @@ pub fn title_bar() -> View {
             move || minimize.minimize(),
         ))
         .child(clickable(
-            button("close", 0xf6cecc),
+            button("close", AdaptiveColor::rgb(0xf6cecc, 0x643b44)),
             tr("关闭窗口", "Close window"),
             move || close.close(),
         ))
@@ -372,6 +374,7 @@ pub fn root(english: Signal<bool>) -> AnyElement {
         locale_settings().languages.first().language(),
     ));
     let u = Ui {
+        theme: crate::theme::load(&session.location.file),
         english,
         owner: Owner::current(),
         session: stored(session),
@@ -425,7 +428,7 @@ pub fn root(english: Signal<bool>) -> AnyElement {
     });
     view()
         .flex_1()
-        .bg(rgb(PAPER))
+        .bg(PAPER)
         .child(dynamic(move || {
             u.english.get();
             let page = u.page.get();
@@ -464,14 +467,14 @@ pub fn root(english: Signal<bool>) -> AnyElement {
 
 fn footer(u: Ui) -> View {
     let mut bar = row()
-        .bg(rgb(WHITE))
+        .bg(SURFACE)
         .border_t_1()
-        .border_color(rgb(LINE))
+        .border_color(LINE)
         .h(px(51.))
         .flex_shrink_0();
     for (target, glyph, title) in [
         (Page::Home, "codes", tr("验证码", "Codes")),
-        (Page::Vault, "vault", tr("账户库", "Vault")),
+        (Page::Vault, "settings", tr("设置", "Settings")),
     ] {
         let check = target.clone();
         bar = bar.child(dynamic(move || {
@@ -484,7 +487,7 @@ fn footer(u: Ui) -> View {
                     .justify_center()
                     .h(px(48.))
                     .gap(px(7.))
-                    .hover(|s| s.bg(rgb(PAPER)))
+                    .hover(|s| s.bg(PAPER))
                     .child(icon(glyph, 17., color))
                     .child(label(
                         title,
@@ -525,7 +528,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                             .w(px(64.))
                             .h(px(64.))
                             .rounded(px(16.))
-                            .bg(rgb(TINT))
+                            .bg(TINT)
                             .child(icon("codes", 28., ACCENT)),
                     )
                     .child(label(
@@ -564,9 +567,9 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
         .px(px(11.))
         .rounded(px(7.))
         .border_1()
-        .border_color(rgb(FIELD_BORDER))
-        .focus_within(|s| s.border_color(rgb(ACCENT)))
-        .bg(rgb(WHITE))
+        .border_color(FIELD_BORDER)
+        .focus_within(|s| s.border_color(ACCENT))
+        .bg(SURFACE)
         .child(icon("search", 15., MUTED))
         .child(
             input()
@@ -575,10 +578,10 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .h(px(34.))
                 .font_family("system-ui")
                 .text_size(px(14.))
-                .text_color(rgb(INK))
-                .placeholder_color(rgb(MUTED))
-                .caret_color(rgb(ACCENT))
-                .selection_color(rgb(PRESSED))
+                .text_color(INK)
+                .placeholder_color(|| resolved(MUTED))
+                .caret_color(|| resolved(ACCENT))
+                .selection_color(|| resolved(PRESSED))
                 .label(tr("搜索服务名称", "Search services"))
                 .placeholder(tr("搜索服务名称", "Search services"))
                 .value(move || u.search.get())
@@ -595,13 +598,13 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
             .px(px(12.))
             .gap(px(5.))
             .rounded(px(7.))
-            .bg(rgb(ACCENT))
-            .hover(|s| s.bg(rgb(ACCENT_DARK)))
-            .child(icon("plus", 15., WHITE))
+            .bg(ACCENT)
+            .hover(|s| s.bg(ACCENT_DARK))
+            .child(icon("plus", 15., ON_ACCENT))
             .child(label(
                 tr("添加账户", "Add account"),
                 13.,
-                WHITE,
+                ON_ACCENT,
                 FontWeight::NORMAL,
             )),
         tr("添加账户", "Add account"),
@@ -612,7 +615,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
         .child(
             row()
                 .flex_shrink_0()
-                .bg(rgb(HEADER))
+                .bg(HEADER)
                 .p(px(12.))
                 .gap(px(10.))
                 .child(search)
@@ -646,7 +649,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                     .mt(px(8.))
                     .mx(px(12.))
                     .rounded(px(10.))
-                    .bg(rgb(WHITE))
+                    .bg(SURFACE)
                     .overflow_hidden()
                     .children(rows)
             }
@@ -705,9 +708,9 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
             .px(px(12.))
             .gap(px(10.))
             .border_b_1()
-            .border_color(rgb(LINE))
-            .hover(|s| s.bg(rgb(TINT)))
-            .active(|s| s.bg(rgb(PRESSED)))
+            .border_color(LINE)
+            .hover(|s| s.bg(TINT))
+            .active(|s| s.bg(PRESSED))
             .child(logo)
             .child(details)
             .child(number)
@@ -779,13 +782,13 @@ fn sheet(u: Ui, title: &'static str, back: Page, body: View) -> AnyElement {
         .h(px(52.))
         .gap(px(9.))
         .px(px(12.))
-        .bg(rgb(HEADER))
+        .bg(HEADER)
         .child(clickable(
             center()
                 .w(px(32.))
                 .h(px(34.))
                 .rounded(px(6.))
-                .hover(|s| s.bg(rgb(PRESSED)))
+                .hover(|s| s.bg(PRESSED))
                 .child(icon("back", 19., ACCENT_DARK)),
             tr("返回", "Back"),
             move || u.go(back.clone()),
@@ -821,17 +824,17 @@ fn input_field<T: AsRef<str> + From<String> + 'static>(
             control
                 .h(px(41.))
                 .px(px(11.))
-                .bg(rgb(WHITE))
+                .bg(SURFACE)
                 .rounded(px(7.))
                 .border_1()
-                .border_color(rgb(FIELD_BORDER))
-                .focus(|s| s.border_color(rgb(ACCENT)))
+                .border_color(FIELD_BORDER)
+                .focus(|s| s.border_color(ACCENT))
                 .font_family("system-ui")
                 .text_size(px(14.))
-                .text_color(rgb(INK))
-                .placeholder_color(rgb(MUTED))
-                .caret_color(rgb(ACCENT))
-                .selection_color(rgb(PRESSED))
+                .text_color(INK)
+                .placeholder_color(|| resolved(MUTED))
+                .caret_color(|| resolved(ACCENT))
+                .selection_color(|| resolved(PRESSED))
                 .placeholder(hint)
                 .label(title)
                 .auto_correct(false)
@@ -850,7 +853,6 @@ fn note(value: impl Into<String>) -> Text {
 
 fn auth(u: Ui, new_vault: bool) -> AnyElement {
     center()
-        .child(language_button(u))
         .flex_1()
         .px(px(28.))
         .gap(px(18.))
@@ -960,9 +962,7 @@ fn vault_password_page(u: Ui) -> AnyElement {
             input,
         ));
     }
-    form = form
-        .child(primary(action, submit))
-        .child(language_button(u));
+    form = form.child(primary(action, submit));
     if setup {
         form = form.child(secondary(tr("返回", "Back"), move || u.lock()));
     }
@@ -1103,11 +1103,10 @@ fn setting_row(
         row()
             .gap(px(12.))
             .px(px(14.))
-            .py(px(14.))
-            .rounded(px(9.))
-            .bg(rgb(WHITE))
-            .hover(|s| s.bg(rgb(TINT)))
-            .child(icon(glyph, 22., ACCENT))
+            .py(px(10.))
+            .bg(SURFACE)
+            .hover(|s| s.bg(TINT))
+            .child(tile(icon(glyph, 19., ACCENT)))
             .child(
                 view()
                     .flex_1()
@@ -1160,8 +1159,8 @@ fn update_progress(progress: Signal<updates::Progress>) -> View {
                     }
                     Progress::Verifying | Progress::Installing => 100.,
                 })
-                .track_style(|s| s.h(px(5.)).rounded_full().overflow_hidden().bg(rgb(LINE)))
-                .indicator_style(|s| s.h_full().rounded_full().bg(rgb(ACCENT))),
+                .track_style(|s| s.h(px(5.)).rounded_full().overflow_hidden().bg(LINE))
+                .indicator_style(|s| s.h_full().rounded_full().bg(ACCENT)),
         )
 }
 
@@ -1171,7 +1170,7 @@ fn update_card(u: Ui) -> View {
         .p(px(14.))
         .gap(px(9.))
         .rounded(px(9.))
-        .bg(rgb(WHITE))
+        .bg(SURFACE)
         .child(label(
             concat!("TwinKey ", env!("CARGO_PKG_VERSION")),
             15.,
@@ -1184,9 +1183,12 @@ fn update_card(u: Ui) -> View {
         }
     };
     match u.update.get() {
-        UpdateStatus::Unchecked | UpdateStatus::Current => {
-            card.child(secondary(tr("检查更新", "Check for updates"), check))
-        }
+        UpdateStatus::Unchecked | UpdateStatus::Current => settings::entry(
+            concat!("TwinKey ", env!("CARGO_PKG_VERSION")),
+            tr("检查更新", "Check for updates"),
+            tr("检查更新", "Check for updates"),
+            check,
+        ),
         UpdateStatus::Checking => card.child(note(tr("正在检查更新…", "Checking for updates…"))),
         UpdateStatus::Available(update) => {
             let mut card = card.child(note(twinkey_core::localized_format!(
@@ -1219,79 +1221,63 @@ fn update_card(u: Ui) -> View {
 }
 
 fn vault_page(u: Ui) -> AnyElement {
-    let body = view()
-        .p(px(20.))
-        .gap(px(12.))
-        .child(label(
-            tr("备份与恢复", "Backup and restore"),
-            19.,
-            INK,
-            FontWeight::SEMIBOLD,
-        ))
+    let backups = view()
         .child(setting_row(
             tr("WebDAV 自动备份", "WebDAV automatic backup"),
             tr(
-                "新增账户或更换图标时自动备份，可从远端恢复。",
-                "Automatically back up new accounts and icon changes. Restore from the server.",
+                "新增账户或更换图标时自动备份",
+                "Back up new accounts and icon changes",
             ),
-            "restore",
+            "cloud",
             move || u.go(Page::WebDav),
         ))
+        .child(settings::divider())
         .child(setting_row(
             tr("导出加密备份", "Export encrypted backup"),
             tr(
-                "使用独立备份密码，可在其他设备恢复。",
-                "Use a separate backup password to restore on another device.",
+                "用独立密码保护备份文件",
+                "Protect your backup with a separate password",
             ),
-            "file",
+            "export",
             move || u.go(Page::Export),
         ))
+        .child(settings::divider())
         .child(setting_row(
             tr("恢复加密备份", "Restore encrypted backup"),
             tr(
-                "从 TwinKey、2FAGuard、Stratum 或 2FAS Auth 合并账户。",
-                "Merge accounts from TwinKey, 2FAGuard, Stratum or 2FAS Auth.",
+                "合并 TwinKey 或其他验证器的备份",
+                "Merge a TwinKey or third-party backup",
             ),
             "restore",
             move || choose_backup(u),
         ))
+        .child(settings::divider())
         .child(setting_row(
             tr("导入账户文本", "Import account list"),
             tr(
-                "选择每行一条 TOTP 链接的 .txt 文件。",
-                "Select a .txt file with one TOTP link per line.",
+                "从 .txt 文件导入 TOTP 链接",
+                "Import TOTP links from a .txt file",
             ),
             "file",
             move || import_uri_list(u),
         ));
     #[cfg(windows)]
-    let body = body
-        .child(label(
-            tr("软件更新", "Software updates"),
-            19.,
-            INK,
-            FontWeight::SEMIBOLD,
-        ))
-        .child(dynamic(move || update_card(u)));
-    view()
+    let info = view().child(dynamic(move || update_card(u)));
+    #[cfg(not(windows))]
+    let info = settings::version();
+    scroll()
         .flex_1()
         .child(
-            row()
-                .bg(rgb(HEADER))
-                .px(px(20.))
-                .pt(px(9.))
-                .pb(px(16.))
-                .child(label(
-                    tr("账户库", "Vault"),
-                    27.,
-                    ACCENT_DARK,
-                    FontWeight::BOLD,
-                )),
-        )
-        .child(
-            scroll()
-                .flex_1()
-                .child(body.child(language_button(u)).child(about(u))),
+            view()
+                .p(px(20.))
+                .gap(px(18.))
+                .child(settings::heading())
+                .child(preferences(u))
+                .child(settings::section(
+                    tr("备份与恢复", "Backup and restore"),
+                    backups,
+                ))
+                .child(settings::about(info, u.toaster)),
         )
         .into_element()
 }
@@ -1340,7 +1326,13 @@ fn choice(u: Ui, title: &'static str, index: usize, selected: Signal<usize>) -> 
             .flex_1()
             .h(px(33.))
             .rounded(px(6.))
-            .bg(move || rgb(if selected.get() == index { TINT } else { WHITE }))
+            .bg(move || {
+                if selected.get() == index {
+                    TINT
+                } else {
+                    SURFACE
+                }
+            })
             .child(label(title, 13., ACCENT, FontWeight::NORMAL)),
         title,
         move || {
@@ -1591,7 +1583,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                             view()
                                 .p(px(14.))
                                 .gap(px(8.))
-                                .bg(rgb(WHITE))
+                                .bg(SURFACE)
                                 .rounded(px(9.))
                                 .child(label(a.issuer.clone(), 18., INK, FontWeight::SEMIBOLD))
                                 .child(note(twinkey_core::localized_format!(
@@ -1748,7 +1740,7 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
                         }
                     })
                     .text_size(px(14.))
-                    .text_color(rgb(ACCENT)),
+                    .text_color(ACCENT),
                 ),
             tr("切换收藏", "Toggle favorite"),
             move || {
@@ -1823,38 +1815,37 @@ fn confirm_delete(u: Ui, id: u64, from_editor: bool) -> AnyElement {
     sheet(u, tr("删除账户", "Delete account"), back, body)
 }
 
-fn language_button(u: Ui) -> View {
-    secondary(tr("English", "简体中文"), move || {
-        let next = !u.english.get_untracked();
-        let saved = u
-            .session
-            .with(|s| twinkey_core::language::save(&s.location.file, next));
-        if saved.is_ok() {
-            u.english.set(next);
-        } else {
-            u.toaster.show(tr(
-                "无法保存语言偏好。",
-                "Could not save language preference.",
-            ));
-        }
-    })
+fn set_language(u: Ui, next: bool) {
+    let saved = u
+        .session
+        .with(|s| twinkey_core::language::save(&s.location.file, next));
+    if saved.is_ok() {
+        u.english.set(next);
+    } else {
+        u.toaster.show(tr(
+            "无法保存语言偏好。",
+            "Could not save language preference.",
+        ));
+    }
 }
 
-fn about(u: Ui) -> View {
-    use twinkey_core::language::{DEVELOPER_URL, PROJECT_URL};
-    let link = move |url: &'static str| {
-        spawn(async move {
-            if !open_url(url).await {
-                u.toaster.show(tr("无法打开链接。", "Could not open link."));
+fn preferences(u: Ui) -> View {
+    settings::preferences(
+        u.english,
+        move |next| set_language(u, next),
+        u.theme,
+        move |mode| {
+            let saved = u
+                .session
+                .with(|s| crate::theme::save(&s.location.file, mode));
+            if saved.is_ok() {
+                u.theme.set(mode);
+            } else {
+                u.toaster.show(tr(
+                    "无法保存外观偏好。",
+                    "Could not save appearance preference.",
+                ));
             }
-        });
-    };
-    view()
-        .gap(px(8.))
-        .child(label(tr("关于", "About"), 19., INK, FontWeight::SEMIBOLD))
-        .child(secondary(
-            tr("开发者 · Hunlongyu", "Developer · Hunlongyu"),
-            move || link(DEVELOPER_URL),
-        ))
-        .child(secondary(PROJECT_URL, move || link(PROJECT_URL)))
+        },
+    )
 }

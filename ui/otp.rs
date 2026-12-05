@@ -7,7 +7,12 @@ const FIGURES: &str = "Cascadia Mono, Consolas, monospace";
 #[cfg(not(target_os = "windows"))]
 const FIGURES: &str = "system-ui";
 
-pub fn digits(count: u8, font_size: f32, color: u32, value: impl Fn() -> String + 'static) -> View {
+pub fn digits(
+    count: u8,
+    font_size: f32,
+    color: AdaptiveColor,
+    value: impl Fn() -> String + 'static,
+) -> View {
     let code = computed(value);
     let mut number = view()
         .flex_row()
@@ -28,7 +33,7 @@ pub fn digits(count: u8, font_size: f32, color: u32, value: impl Fn() -> String 
                 .tabular_nums()
                 .text_size(px(font_size))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(color))
+                .text_color(color)
                 .number_of_lines(1)
                 .accessible(false),
         );
@@ -54,13 +59,18 @@ pub fn code_clock() -> Signal<u64> {
     clock
 }
 
-pub fn refresh_bar(clock: Signal<u64>, period: u32, accent: u32, track: u32) -> View {
+pub fn refresh_bar(
+    clock: Signal<u64>,
+    period: u32,
+    accent: AdaptiveColor,
+    track: AdaptiveColor,
+) -> View {
     let period = u64::from(period);
     let scale = animated_value(1.);
     let indicator = view()
         .w_full()
         .h_full()
-        .bg(rgb(accent))
+        .bg(accent)
         .origin_left()
         .bind_transform(TransformKind::ScaleX, &scale);
     let previous = stored(None);
@@ -82,7 +92,7 @@ pub fn refresh_bar(clock: Signal<u64>, period: u32, accent: u32, track: u32) -> 
     view()
         .h(px(2.))
         .flex_shrink_0()
-        .bg(rgb(track))
+        .bg(track)
         .overflow_hidden()
         .accessible(true)
         .role(AccessibilityRole::Progressbar)

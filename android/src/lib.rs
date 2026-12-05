@@ -11,7 +11,13 @@ mod password;
 #[cfg(target_os = "android")]
 mod platform;
 #[cfg(target_os = "android")]
+#[path = "../../ui/settings.rs"]
+mod settings;
+#[cfg(target_os = "android")]
 mod store;
+#[cfg(target_os = "android")]
+#[path = "../../ui/theme.rs"]
+mod theme;
 #[cfg(target_os = "android")]
 mod ui;
 
@@ -36,5 +42,5 @@ pub fn App() -> impl IntoElement {
 nsh::main!(
     nsh_core::element::Root::of::<App>()
         .app_id("io.github.hunlongyu.twinkey")
-        .appearance(nsh_core::element::Appearance::Light)
+        .appearance(nsh_core::element::Appearance::System)
 );

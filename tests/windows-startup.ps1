@@ -115,6 +115,14 @@ function Save-Screenshot([string]$name) {
     }
 }
 
+function Assert-NoLanguageControls($window) {
+    foreach ($language in @('English', '简体中文')) {
+        if (Find-Control $window $language ([Windows.Automation.ControlType]::Button)) {
+            throw "Unexpected language switch on authentication screen: $language"
+        }
+    }
+}
+
 function Wait-ForVaultWindow($process) {
     # Allow a tester to complete the native Hello prompt on enrolled devices.
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -125,9 +133,11 @@ function Wait-ForVaultWindow($process) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
             if (Find-Control $window '添加账户' ([Windows.Automation.ControlType]::Button)) { return $window }
             if (Find-Control $window '设置账户库密码' ([Windows.Automation.ControlType]::Button)) {
+                Assert-NoLanguageControls $window
                 Press '设置账户库密码'
             }
             if (Find-Control $window '账户库密码' ([Windows.Automation.ControlType]::Edit)) {
+                Assert-NoLanguageControls $window
                 Fill '账户库密码' $testVaultPassword
                 if (Find-Control $window '确认账户库密码' ([Windows.Automation.ControlType]::Edit)) {
                     Fill '确认账户库密码' $testVaultPassword
@@ -162,11 +172,16 @@ try {
     $y = [int]($bounds.Top + $bounds.Height / 2)
     $screenPoint = [IntPtr](($x -band 65535) -bor (($y -band 65535) -shl 16))
     if ([VaultWindowState]::SendMessage($handle, 0x84, [IntPtr]::Zero, $screenPoint) -ne [IntPtr]2) { throw 'Title bar does not provide a native drag area.' }
-    Press '账户库'
+    Press '设置'
+    Press '深色'
+    Save-Screenshot 'settings-dark.png'
+    Press '浅色'
+    Save-Screenshot 'settings-light.png'
+    Press '跟随系统'
     Press 'English'
     $null = Wait-Control 'Developer · Hunlongyu' ([Windows.Automation.ControlType]::Button)
     $null = Wait-Control 'https://github.com/Hunlongyu/TwinKey' ([Windows.Automation.ControlType]::Button)
-    $null = Wait-Control 'Vault' ([Windows.Automation.ControlType]::Button)
+    $null = Wait-Control 'Settings' ([Windows.Automation.ControlType]::Button)
     Press '简体中文'
     Press '验证码'
     Save-Screenshot 'setup.png'
@@ -218,7 +233,7 @@ try {
     if ($heading -and $heading.Current.BoundingRectangle.Top -lt $firstRow.Current.BoundingRectangle.Top) {
         throw 'Redundant codes heading is still visible.'
     }
-    $footer = Wait-Control '账户库' ([Windows.Automation.ControlType]::Button)
+    $footer = Wait-Control '设置' ([Windows.Automation.ControlType]::Button)
     $scale = [VaultWindowState]::GetDpiForWindow($handle) / 96.0
     if ($window.Current.BoundingRectangle.Height -ge (748 * $scale - 1) -and
         $lastRow.Current.BoundingRectangle.Bottom -gt $footer.Current.BoundingRectangle.Top) {
@@ -256,7 +271,7 @@ try {
     Choose-AccountAction 'Renamed' '删除账户…'
     Press '确认删除'
     if (Find-Control $window '复制 Renamed 验证码' ([Windows.Automation.ControlType]::Button)) { throw 'Confirmed deletion left the account visible.' }
-    Press '账户库'
+    Press '设置'
     $null = Wait-Control '恢复加密备份' ([Windows.Automation.ControlType]::Button)
     Start-Sleep -Milliseconds 900
     Save-Screenshot 'vault.png'

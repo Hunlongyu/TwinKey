@@ -60,8 +60,8 @@ impl Ui {
                         }
                         Err(e) => {
                             self.toaster.show(twinkey_core::localized_format!(
-                                "WebDAV 备份未完成。{e} 可在账户库中重试。",
-                                "WebDAV backup incomplete. {e} Retry from the Vault tab."
+                                "WebDAV 备份未完成。{e} 可在设置中重试。",
+                                "WebDAV backup incomplete. {e} Retry from the Settings tab."
                             ));
                             return;
                         }

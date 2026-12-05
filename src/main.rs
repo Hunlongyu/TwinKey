@@ -19,10 +19,14 @@ mod otp;
 mod password;
 mod qr;
 mod session;
+#[path = "../ui/settings.rs"]
+mod settings;
 #[cfg(windows)]
 mod system_auth;
 #[cfg(all(test, windows))]
 mod tests;
+#[path = "../ui/theme.rs"]
+mod theme;
 mod ui;
 #[cfg(unix)]
 mod unix_vault;
@@ -57,7 +61,7 @@ fn TwinKey() -> impl IntoElement {
             desktop::on_reopen(move || window.focus());
             let english = signal(false);
             let body = ui::root(english);
-            let content = view().flex_1().bg(rgb(design::PAPER));
+            let content = view().flex_1().bg(theme::PAPER);
             #[cfg(windows)]
             let content = content.child(dynamic(move || {
                 english.get();
@@ -75,7 +79,7 @@ fn main() -> impl std::process::Termination {
             app_id: APP_ID.into(),
             #[cfg(not(target_os = "macos"))]
             single_instance: true,
-            appearance: platform::Appearance::Light,
+            appearance: platform::Appearance::System,
             ..Default::default()
         },
     )

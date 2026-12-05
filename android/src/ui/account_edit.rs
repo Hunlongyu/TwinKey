@@ -127,11 +127,11 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
                             .rounded(px(8.))
                             .items_center()
                             .justify_center()
-                            .bg(rgb(TINT))
+                            .bg(TINT)
                             .child(label(
                                 issuer.get().chars().next().unwrap_or('T').to_string(),
                                 18.,
-                                BLUE,
+                                ACCENT,
                                 FontWeight::SEMIBOLD,
                             ))
                             .into_element(),

@@ -59,9 +59,9 @@ Codes support SHA-1, SHA-256, and SHA-512, 6 or 8 digits, and 1–300 second per
 
 ## Backup and migration
 
-Before switching devices, open **Vault → Export encrypted backup** and save the `.twinkey` file with a separate backup password. On the new device, choose **Restore from backup** and enter that password. Restores merge into the current vault and skip duplicate secrets.
+Before switching devices, open **Settings → Export encrypted backup** and save the `.twinkey` file with a separate backup password. On the new device, choose **Restore from backup** and enter that password. Restores merge into the current vault and skip duplicate secrets.
 
-WebDAV automatic backup is available on Windows and Android under **Vault → WebDAV automatic backup**. TwinKey stores incremental encrypted updates under a `TwinKey/` directory on your server, retries after reconnects, and can restore the merged vault on another device.
+WebDAV automatic backup is available on Windows and Android under **Settings → WebDAV automatic backup**. TwinKey stores incremental encrypted updates under a `TwinKey/` directory on your server, retries after reconnects, and can restore the merged vault on another device.
 
 Import formats:
 

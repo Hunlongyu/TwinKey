@@ -36,6 +36,7 @@ try {
     foreach ($dir in @('build/classes','build/dex','build/res/mipmap-nodpi','.nsh/out')) {
         [void](New-Item -Force -ItemType Directory $dir)
     }
+    Copy-Item res/* build/res -Recurse -Force
     Copy-Item ../assets/twinkey.png build/res/mipmap-nodpi/ic_launcher.png
     Copy-Item ../assets/twinkey.png build/twinkey.png
     javac --release 11 -encoding UTF-8 -classpath $jar -d build/classes java/VaultPlatform.java

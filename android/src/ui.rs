@@ -1,3 +1,4 @@
+use crate::settings;
 use twinkey_core::language::text as tr;
 mod account_edit;
 mod dav;
@@ -17,13 +18,7 @@ use twinkey_core::{
 };
 use zeroize::Zeroizing;
 
-const INK: u32 = 0x202937;
-const MUTED: u32 = 0x525f70;
-const BLUE: u32 = 0x294f9a;
-const PAPER: u32 = 0xf5f6f8;
-const TINT: u32 = 0xe7edf9;
-const LINE: u32 = 0xd7dee8;
-const WHITE: u32 = 0xffffff;
+use crate::theme::*;
 const IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,6 +41,7 @@ enum Pick {
 #[derive(Clone, Copy)]
 struct Ui {
     english: Signal<bool>,
+    theme: Signal<Appearance>,
     owner: Owner,
     path: Stored<PathBuf>,
     vault: Stored<Option<Vault>>,
@@ -70,10 +66,10 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn label(s: impl Into<String>, size: f32, color: u32, weight: FontWeight) -> Text {
+fn label(s: impl Into<String>, size: f32, color: AdaptiveColor, weight: FontWeight) -> Text {
     text(s.into())
         .text_size(px(size))
-        .text_color(rgb(color))
+        .text_color(color)
         .font_weight(weight)
 }
 fn note(s: impl Into<String>) -> Text {
@@ -90,7 +86,7 @@ fn button(name: impl Into<String>, primary: bool, action: impl Fn() + 'static) -
         .items_center()
         .justify_center()
         .rounded(px(12.))
-        .bg(rgb(if primary { BLUE } else { TINT }))
+        .bg(if primary { ACCENT } else { TINT })
         .role(AccessibilityRole::Button)
         .focusable(true)
         .label(name.clone())
@@ -98,7 +94,7 @@ fn button(name: impl Into<String>, primary: bool, action: impl Fn() + 'static) -
         .child(label(
             name,
             15.,
-            if primary { WHITE } else { BLUE },
+            if primary { ON_ACCENT } else { ACCENT },
             FontWeight::SEMIBOLD,
         ))
 }
@@ -132,15 +128,15 @@ fn input_field<T: AsRef<str> + From<String> + 'static>(
             control
                 .h(px(52.))
                 .px(px(12.))
-                .bg(rgb(WHITE))
+                .bg(SURFACE)
                 .rounded(px(10.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .focus(|s| s.border_color(rgb(BLUE)))
+                .border_color(LINE)
+                .focus(|s| s.border_color(ACCENT))
                 .text_size(px(16.))
-                .text_color(rgb(INK))
-                .placeholder_color(rgb(MUTED))
-                .caret_color(rgb(BLUE))
+                .text_color(INK)
+                .placeholder_color(|| resolved(MUTED))
+                .caret_color(|| resolved(ACCENT))
                 .auto_correct(false)
                 .max_length(4096)
                 .label(title)
@@ -265,6 +261,7 @@ pub fn root() -> AnyElement {
         Err(e) => return content(panel().child(note(e))),
     };
     let u = Ui {
+        theme: crate::theme::load(&path),
         english: signal(twinkey_core::language::load(
             &path,
             locale_settings().languages.first().language(),
@@ -314,7 +311,7 @@ pub fn root() -> AnyElement {
     });
     view()
         .flex_1()
-        .bg(rgb(PAPER))
+        .bg(PAPER)
         .pt(move || safe_area().top)
         .pb(move || px(safe_area().bottom.0.max(keyboard_height().0)))
         .pl(move || safe_area().left)
@@ -324,16 +321,16 @@ pub fn root() -> AnyElement {
                 .min_h(px(56.))
                 .px(px(20.))
                 .justify_between()
-                .bg(rgb(WHITE))
-                .child(label("TwinKey", 21., BLUE, FontWeight::BOLD))
+                .bg(SURFACE)
+                .child(label("TwinKey", 21., ACCENT, FontWeight::BOLD))
                 .child(dynamic(move || {
                     u.english.get();
                     match u.page.get() {
                         Page::Home => {
-                            button(tr("账户库", "Vault"), false, move || u.go(Page::Tools))
+                            button(tr("设置", "Settings"), false, move || u.go(Page::Tools))
                                 .into_element()
                         }
-                        Page::Locked => language_button(u).into_element(),
+                        Page::Locked => view().into_element(),
                         _ => button(tr("返回", "Back"), false, move || {
                             u.back();
                         })
@@ -344,7 +341,7 @@ pub fn root() -> AnyElement {
         .child(dynamic(move || {
             shared
                 .get()
-                .map(|period| crate::otp::refresh_bar(u.time, period, BLUE, LINE))
+                .map(|period| crate::otp::refresh_bar(u.time, period, ACCENT, LINE))
         }))
         .child(dynamic(move || {
             u.english.get();
@@ -592,7 +589,7 @@ fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
                     })
                     .child(label(title, 17., INK, FontWeight::SEMIBOLD))
                     .child(note(name))
-                    .child(crate::otp::digits(digits, 27., BLUE, move || {
+                    .child(crate::otp::digits(digits, 27., ACCENT, move || {
                         let seconds = step.get() * u64::from(period);
                         u.vault.with(|v| {
                             v.as_ref()
@@ -607,14 +604,14 @@ fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
                         .py(px(10.))
                         .gap(px(8.))
                         .rounded(px(14.))
-                        .bg(rgb(WHITE))
+                        .bg(SURFACE)
                         .child(custom.as_ref().map(account_edit::image))
                         .child(copy)
                         .child(button(tr("管理", "Manage"), false, move || {
                             u.go(Page::Edit(id))
                         }))
                         .child(individual.then(|| {
-                            crate::otp::refresh_bar(u.time, period, BLUE, LINE)
+                            crate::otp::refresh_bar(u.time, period, ACCENT, LINE)
                                 .absolute()
                                 .left(px(16.))
                                 .bottom(px(4.))
@@ -628,32 +625,36 @@ fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
 }
 
 fn tools(u: Ui) -> AnyElement {
+    let backup = tr("WebDAV 自动备份", "WebDAV automatic backup");
+    let export = tr("导出加密备份", "Export encrypted backup");
+    let restore = tr("从备份恢复", "Restore from backup");
+    let lock = tr("立即锁定", "Lock now");
     content(
         panel()
-            .child(label(tr("账户库", "Vault"), 28., INK, FontWeight::BOLD))
-            .child(button(
-                tr("WebDAV 自动备份", "WebDAV automatic backup"),
-                false,
-                move || u.go(Page::WebDav),
+            .child(settings::heading())
+            .child(preferences(u))
+            .child(settings::section(
+                tr("备份与恢复", "Backup and restore"),
+                view()
+                    .child(settings::entry(backup, "", backup, move || {
+                        u.go(Page::WebDav)
+                    }))
+                    .child(settings::divider())
+                    .child(settings::entry(export, "", export, move || {
+                        u.go(Page::Export)
+                    }))
+                    .child(settings::divider())
+                    .child(settings::entry(restore, "", restore, move || {
+                        u.choose(Pick::Backup)
+                    })),
             ))
-            .child(button(
-                tr("导出加密备份", "Export encrypted backup"),
-                true,
-                move || u.go(Page::Export),
+            .child(settings::section(
+                tr("安全", "Security"),
+                view().child(settings::entry(lock, "", lock, move || u.lock())),
             ))
-            .child(button(
-                tr("从备份恢复", "Restore from backup"),
-                false,
-                move || u.choose(Pick::Backup),
-            ))
-            .child(language_button(u))
-            .child(about(u))
-            .child(button(tr("立即锁定", "Lock now"), false, move || {
-                u.lock()
-            })),
+            .child(settings::about(settings::version(), u.toaster)),
     )
 }
-
 fn add(u: Ui) -> AnyElement {
     let issuer = signal(String::new());
     let name = signal(String::new());
@@ -999,37 +1000,33 @@ fn import(u: Ui) -> AnyElement {
     )))
 }
 
-fn language_button(u: Ui) -> View {
-    button(tr("English", "简体中文"), false, move || {
-        let next = !u.english.get_untracked();
-        let saved = u.path.with(|p| twinkey_core::language::save(p, next));
-        if saved.is_ok() {
-            u.english.set(next);
-        } else {
-            u.toaster.show(tr(
-                "无法保存语言偏好。",
-                "Could not save language preference.",
-            ));
-        }
-    })
+fn set_language(u: Ui, next: bool) {
+    let saved = u.path.with(|p| twinkey_core::language::save(p, next));
+    if saved.is_ok() {
+        u.english.set(next);
+    } else {
+        u.toaster.show(tr(
+            "无法保存语言偏好。",
+            "Could not save language preference.",
+        ));
+    }
 }
 
-fn about(u: Ui) -> View {
-    use twinkey_core::language::{DEVELOPER_URL, PROJECT_URL};
-    let link = move |url: &'static str| {
-        spawn(async move {
-            if !open_url(url).await {
-                u.toaster.show(tr("无法打开链接。", "Could not open link."));
+fn preferences(u: Ui) -> View {
+    settings::preferences(
+        u.english,
+        move |next| set_language(u, next),
+        u.theme,
+        move |mode| {
+            let saved = u.path.with(|p| crate::theme::save(p, mode));
+            if saved.is_ok() {
+                u.theme.set(mode);
+            } else {
+                u.toaster.show(tr(
+                    "无法保存外观偏好。",
+                    "Could not save appearance preference.",
+                ));
             }
-        });
-    };
-    view()
-        .gap(px(8.))
-        .child(label(tr("关于", "About"), 19., INK, FontWeight::SEMIBOLD))
-        .child(button(
-            tr("开发者 · Hunlongyu", "Developer · Hunlongyu"),
-            false,
-            move || link(DEVELOPER_URL),
-        ))
-        .child(button(PROJECT_URL, false, move || link(PROJECT_URL)))
+        },
+    )
 }
