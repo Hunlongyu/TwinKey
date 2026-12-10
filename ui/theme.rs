@@ -1,8 +1,6 @@
 use nsh_core::prelude::*;
 use std::{fs, io, path::Path};
 
-pub const BANNER: AdaptiveColor = AdaptiveColor::rgb(0x253f64, 0x263953);
-pub const ON_BANNER: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xf2f6fc);
 pub const INK: AdaptiveColor = AdaptiveColor::rgb(0x202937, 0xecf0f6);
 pub const MUTED: AdaptiveColor = AdaptiveColor::rgb(0x546173, 0xb0bbca);
 pub const ACCENT: AdaptiveColor = AdaptiveColor::rgb(0x305aa4, 0x9ebfff);

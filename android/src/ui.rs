@@ -631,7 +631,6 @@ fn tools(u: Ui) -> AnyElement {
     let lock = tr("立即锁定", "Lock now");
     content(
         panel()
-            .child(settings::heading())
             .child(preferences(u))
             .child(settings::section(
                 tr("备份与恢复", "Backup and restore"),

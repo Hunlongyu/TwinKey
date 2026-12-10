@@ -626,7 +626,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .get()
                 .map(|period| crate::otp::refresh_bar(u.time, period, ACCENT, LINE))
         }))
-        .child(scroll().flex_1().child(dynamic(move || {
+        .child(scroll().flex_1().my(px(8.)).child(dynamic(move || {
             u.revision.get();
             let individual = shared.get().is_none();
             let query = u.search.get().trim().to_lowercase();
@@ -646,7 +646,6 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 ))
             } else {
                 view()
-                    .mt(px(8.))
                     .mx(px(12.))
                     .rounded(px(10.))
                     .bg(SURFACE)
@@ -1271,7 +1270,6 @@ fn vault_page(u: Ui) -> AnyElement {
             view()
                 .p(px(20.))
                 .gap(px(18.))
-                .child(settings::heading())
                 .child(preferences(u))
                 .child(settings::section(
                     tr("备份与恢复", "Backup and restore"),

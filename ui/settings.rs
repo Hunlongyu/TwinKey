@@ -9,34 +9,6 @@ fn caption(value: &'static str, size: f32, color: AdaptiveColor, weight: FontWei
         .font_weight(weight)
 }
 
-// The three switches echo the settings tab glyph at a larger scale.
-pub fn heading() -> View {
-    let line = AdaptiveColor::rgb(0x547398, 0x537396);
-    let mark = dynamic(move || {
-        let p = Painter::new().line_width(2.)
-            .line_cap(nsh_core::canvas::LineCap::Round).stroke_color(resolved(line))
-            .stroke_svg("M2 7h64M2 21h64M2 35h64")
-            .fill_color(resolved(AdaptiveColor::rgb(0xb5daff, 0xadcefa)))
-            .fill_svg("M35 7a5 5 0 1 0 10 0a5 5 0 1 0-10 0M13 21a5 5 0 1 0 10 0a5 5 0 1 0-10 0M48 35a5 5 0 1 0 10 0a5 5 0 1 0-10 0");
-        canvas(p).w(px(70.)).h(px(42.))
-    });
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(18.))
-        .py(px(12.))
-        .rounded(px(13.))
-        .bg(BANNER)
-        .child(caption(
-            tr("设置", "Settings"),
-            27.,
-            ON_BANNER,
-            FontWeight::BOLD,
-        ))
-        .child(mark)
-}
-
 pub fn section(title: &'static str, rows: View) -> View {
     view()
         .gap(px(7.))
