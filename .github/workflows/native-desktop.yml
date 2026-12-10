@@ -1,5 +1,12 @@
 name: Native macOS and Linux packages
-on: workflow_call
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Git tag or commit to build
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -22,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
       - run: rustup toolchain install 1.100.0 --profile minimal
       - if: runner.os == 'Linux'
@@ -40,6 +48,8 @@ jobs:
       - if: runner.os == 'macOS'
         name: Test with a temporary Keychain
         run: |
+          # Open the CI keychain after compilation so it cannot idle-lock during a cold build.
+          cargo test --workspace --locked --no-run
           keychain="$RUNNER_TEMP/twinkey-ci.keychain-db"
           security create-keychain -p ci-test "$keychain"
           security unlock-keychain -p ci-test "$keychain"
