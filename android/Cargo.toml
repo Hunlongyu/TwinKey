@@ -17,7 +17,7 @@ strip = "symbols"
 panic = "abort"
 
 [dependencies]
-nsh-core = "=0.8.1"
+nsh-core = "=0.9.0"
 twinkey-core = { path = "../core" }
 ring = "0.17"
 zeroize = { version = "1", features = ["derive"] }
@@ -25,8 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-base = { version = "=0.8.1", default-features = false }
-nsh-platform-android = { version = "=0.8.1", default-features = false }
+nsh-base = { version = "=0.9.0", default-features = false }
+nsh-platform-android = { version = "=0.9.0", default-features = false }
 ndk-context = "0.1"
 jni-verifier = { package = "jni", version = "0.22", default-features = false }
 rustls-platform-verifier = { version = "0.7", default-features = false }

@@ -159,14 +159,18 @@ impl AccountIcon {
 }
 
 pub fn render_svg(svg: &[u8]) -> Option<(Vec<u8>, bool)> {
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            resolve_data: Box::new(|_, _, _, _| None),
         },
-        ..Default::default()
     };
-    let tree = usvg::Tree::from_str(std::str::from_utf8(svg).ok()?, &options).ok()?;
+    let tree = usvg::Tree::from_str(
+        std::str::from_utf8(svg).ok()?,
+        &Default::default(),
+        &resolvers,
+    )
+    .ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let side = ICON_SIDE as f32;
     let scale = side / w.max(h);
