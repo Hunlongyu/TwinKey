@@ -189,7 +189,7 @@ pub(super) fn page(u: Ui, id: u64) -> AnyElement {
                     }) {
                         Ok(()) => {
                             u.go(Page::Home);
-                            u.toaster.show(tr("已保存更改", "Changes saved"));
+                            u.toaster.status(tr("已保存更改", "Changes saved"));
                             u.upload_pending();
                         }
                         Err(e) => u.toaster.show(e),

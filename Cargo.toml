@@ -10,40 +10,39 @@ resolver = "3"
 
 [dependencies]
 twinkey-core = { path = "core" }
-nsh-base = { version = "=0.9.0", default-features = false }
-nsh-core = "=0.9.0"
+nsh-base = { version = "=0.10.0", default-features = false }
+nsh-core = "=0.10.0"
 ring = "0.17"
 data-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 tempfile = "3"
-zeroize = { version = "1", features = ["derive"] }
+zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "=0.9.0", default-features = false }
-nsh-updater = "=0.9.0"
+nsh-platform-windows = { version = "=0.10.0", default-features = false }
+nsh-updater = "=0.10.0"
 tokio = { version = "1", features = ["sync"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 clipboard-win = "5"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
-windows = { version = "0.62.2", features = ["Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_WinRT"] }
+windows = { version = "0.101", features = ["Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.9.0", default-features = false }
-keyring = { version = "3.6", features = ["apple-native"] }
+nsh-platform-macos = { version = "=0.10.0", default-features = false }
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.9.0", default-features = false }
-keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
-rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+nsh-platform-linux = { version = "=0.10.0", default-features = false }
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
-dirs = "6"
+dirs = "7"
+keyring-core = "1.1"
 
 [build-dependencies]
 embed-resource = "3"

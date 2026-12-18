@@ -550,6 +550,7 @@ mod tests {
             BTreeSet::from([KEY_FILE.into(), name.into()])
         );
         assert!(list_backup_files(base, "<html/>").is_err());
+        assert!(list_backup_files(base, r#"<multistatus xmlns="DAV:" xmlns="DAV:"/>"#).is_err());
         for addr in [
             "https://user:pass@host/dav",
             "http://example.com",

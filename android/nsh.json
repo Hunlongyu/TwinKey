@@ -9,6 +9,7 @@
   "appearance": "system",
   "capabilities": { "openUrl": { "schemes": ["https"] } },
   "android": {
+    "minSdk": 26,
     "targetSdk": 35,
     "libraries": [
       "build/twinkey-platform.jar"

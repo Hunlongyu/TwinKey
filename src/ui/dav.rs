@@ -37,7 +37,7 @@ impl Ui {
                                 })
                             {
                                 self.toaster
-                                    .show(tr("WebDAV 备份已完成。", "WebDAV backup complete."));
+                                    .status(tr("WebDAV 备份已完成。", "WebDAV backup complete."));
                             }
                         }
                         Err(e) => {
@@ -80,7 +80,7 @@ impl Ui {
                             if self.page.get_untracked() == Page::WebDav {
                                 self.go(Page::Home);
                             }
-                            self.toaster.show(if n == 0 {
+                            self.toaster.status(if n == 0 {
                                 tr(
                                     "恢复完成，没有新账户。",
                                     "Restore complete. No new accounts.",
@@ -185,7 +185,7 @@ fn configured(u: Ui, directory: String) -> View {
                         match u.session.with(|s| s.configure_webdav(None)) {
                             Ok(()) => {
                                 u.changed();
-                                u.toaster.show(tr(
+                                u.toaster.status(tr(
                                     "自动备份已关闭，远端文件已保留。",
                                     "Automatic backup disabled. Remote files were kept.",
                                 ));

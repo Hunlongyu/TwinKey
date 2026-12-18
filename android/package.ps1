@@ -41,15 +41,15 @@ try {
     Copy-Item ../assets/twinkey.png build/twinkey.png
     javac --release 11 -encoding UTF-8 -classpath $jar -d build/classes java/VaultPlatform.java
     jar cf build/twinkey-platform.jar -C build/classes .
-    java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output build/dex build/twinkey-platform.jar
+    java -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --release --min-api $meta.android.minSdk --lib $jar --output build/dex build/twinkey-platform.jar
     & "$bt/aapt2.exe" compile --dir build/res -o build/resources.zip
-    & "$bt/aapt2.exe" link -I $jar --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version $meta.android.targetSdk --version-code $meta.build --version-name $meta.version -o build/base.apk build/resources.zip
+    & "$bt/aapt2.exe" link -I $jar --manifest AndroidManifest.xml --min-sdk-version $meta.android.minSdk --target-sdk-version $meta.android.targetSdk --version-code $meta.build --version-name $meta.version -o build/base.apk build/resources.zip
     & ../.github/scripts/third-party-notices.ps1 -Android -OutputPath .nsh/out/THIRD-PARTY-NOTICES.txt
 
     foreach ($architecture in $Abi) {
         $triple = if ($architecture -eq 'arm64-v8a') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
         $suffix = $triple.Replace('-','_')
-        $clang = Join-Path $bin "${triple}26-clang.cmd"
+        $clang = Join-Path $bin "${triple}$($meta.android.minSdk)-clang.cmd"
         foreach ($entry in @{ "CC_$suffix"=$clang; "AR_$suffix"=(Join-Path $bin llvm-ar.exe); "CARGO_TARGET_$($suffix.ToUpperInvariant())_LINKER"=$clang }.GetEnumerator()) {
             [Environment]::SetEnvironmentVariable($entry.Key,$entry.Value,'Process')
         }

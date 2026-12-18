@@ -206,7 +206,7 @@ impl Ui {
                 self.document.replace(None);
                 self.changed();
                 self.go(destination);
-                self.toaster.show(if n == 0 {
+                self.toaster.status(if n == 0 {
                     tr("账户已存在", "Account already exists").into()
                 } else {
                     twinkey_core::localized_format!("已添加 {n} 个账户", "Added {n} accounts")
@@ -582,7 +582,7 @@ fn home(u: Ui, shared: Memo<Option<u32>>) -> AnyElement {
                         match result {
                             Ok(()) => {
                                 u.changed();
-                                u.toaster.show(tr("验证码已复制", "Code copied"));
+                                u.toaster.status(tr("验证码已复制", "Code copied"));
                             }
                             Err(e) => u.toaster.show(e),
                         }
@@ -872,7 +872,7 @@ fn export(u: Ui) -> AnyElement {
                 };
                 let generation = u.generation.get();
                 u.busy.set(true);
-                u.toaster.show(tr("正在加密备份…", "Encrypting backup…"));
+                u.toaster.status(tr("正在加密备份…", "Encrypting backup…"));
                 dismiss_keyboard();
                 u.owner.run(|| {
                     spawn(async move {
@@ -909,7 +909,7 @@ fn export(u: Ui) -> AnyElement {
                         match res {
                             Ok(true) => {
                                 u.go(Page::Tools);
-                                u.toaster.show(tr("加密备份已保存", "Encrypted backup saved"));
+                                u.toaster.status(tr("加密备份已保存", "Encrypted backup saved"));
                             }
                             Ok(false) => (),
                             Err(e) => u.toaster.show(e),
@@ -968,7 +968,7 @@ fn import(u: Ui) -> AnyElement {
             let uri = uri.clone();
             let password = password.get_untracked();
             u.busy.set(true);
-            u.toaster.show(tr("正在读取文件…", "Reading file…"));
+            u.toaster.status(tr("正在读取文件…", "Reading file…"));
             u.owner.run(|| {
                 spawn(async move {
                     let result = blocking(move || match kind {

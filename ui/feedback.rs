@@ -3,7 +3,7 @@ use nsh_core::{element::overlay, prelude::*};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-pub struct Toaster(Signal<Option<String>>);
+pub struct Toaster(Signal<Option<(String, AccessibilityRole)>>);
 
 impl Toaster {
     pub fn new() -> Self {
@@ -11,8 +11,16 @@ impl Toaster {
     }
 
     pub fn show(self, message: impl Into<String>) {
+        self.notify(message.into(), AccessibilityRole::Alert);
+    }
+
+    pub fn status(self, message: impl Into<String>) {
+        self.notify(message.into(), AccessibilityRole::Status);
+    }
+
+    fn notify(self, message: String, role: AccessibilityRole) {
         // A repeated notification gets a fresh timeout too.
-        self.0.update(|visible| *visible = Some(message.into()));
+        self.0.update(|visible| *visible = Some((message, role)));
     }
 
     pub fn clear(self) {
@@ -21,7 +29,7 @@ impl Toaster {
 
     pub fn host(self, bottom_margin: impl Fn() -> f32 + Copy + 'static) -> AnyElement {
         dynamic(move || {
-            let message = self.0.get()?;
+            let (message, role) = self.0.get()?;
             let seconds = if message.chars().count() > 18 { 6 } else { 3 };
             // The region owns the timer and cancels it when this toast is replaced.
             set_timeout(Duration::from_secs(seconds), move || self.clear());
@@ -36,6 +44,7 @@ impl Toaster {
                     .pointer_events(PointerEvents::BoxNone)
                     .child(
                         toast()
+                            .role(Some(role))
                             .accessibility_label(Some(message.clone().into()))
                             .swipe_direction(Some(SwipeDirection::Down))
                             .on_dismiss_request(move || self.clear())

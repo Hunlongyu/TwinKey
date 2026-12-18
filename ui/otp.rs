@@ -102,7 +102,7 @@ pub fn refresh_bar(
                 min: Some(0.),
                 max: Some(period as f32),
                 now: Some((period - clock.get() % period) as f32),
-                text: None,
+                ..Default::default()
             })
         })
         .pointer_events(PointerEvents::None)

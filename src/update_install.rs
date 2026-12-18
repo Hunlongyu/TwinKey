@@ -71,19 +71,13 @@ fn unpack(archive: File, stage: &Path) -> InstallResult<()> {
         .into());
     }
     zip.validate_header_consistency()?;
-    for i in 0..zip.len() {
-        let entry = zip.by_index(i)?;
-        let (name, limit) = match entry.name_raw() {
-            b"twinkey.exe" => (PROGRAM, MAX_PROGRAM),
-            b"THIRD-PARTY-NOTICES.txt" => (NOTICES, MAX_NOTICES),
-            _ => {
-                return Err(tr(
-                    "更新包包含未知文件。",
-                    "Update package contains unknown files.",
-                )
-                .into());
-            }
-        };
+    for (name, limit) in [(PROGRAM, MAX_PROGRAM), (NOTICES, MAX_NOTICES)] {
+        let entry = zip.get_by_raw_name(name.as_bytes()).map_err(|_| {
+            tr(
+                "更新包缺少必需文件或文件无法读取。",
+                "A required file is missing or unreadable in the update package.",
+            )
+        })?;
         let file_type = entry.unix_mode().unwrap_or(0) & 0o170000;
         let size = entry.size();
         if !entry.is_file() || !matches!(file_type, 0 | 0o100000) || !(1..=limit).contains(&size) {
@@ -145,7 +139,7 @@ fn open_for_cleanup(path: &Path) -> io::Result<File> {
 }
 
 fn delete_on_close(file: &File) -> windows::core::Result<()> {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
@@ -434,6 +428,8 @@ mod tests {
         fs::write(dir.join(NOTICES), b"old notices").unwrap();
         for files in [
             vec![(PROGRAM, image())],
+            vec![("TwinKey.exe", image()), (NOTICES, b"notices".to_vec())],
+            vec![(PROGRAM, image()), ("notices.txt", b"notices".to_vec())],
             vec![(PROGRAM, image()), ("../my-notes.txt", b"wrong".to_vec())],
             vec![(PROGRAM, image()), (NOTICES, vec![])],
             vec![(PROGRAM, vec![0; 100]), (NOTICES, b"notices".to_vec())],

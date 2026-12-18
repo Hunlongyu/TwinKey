@@ -112,8 +112,7 @@ impl CustomIcon {
 }
 
 fn decode(bytes: &[u8], max_side: u32, format: ImageFormat) -> Result<DynamicImage> {
-    let mut reader = ImageReader::new(Cursor::new(bytes));
-    reader.set_format(format);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = crate::qr::limits();
     limits.max_image_width = Some(max_side);
     limits.max_image_height = Some(max_side);

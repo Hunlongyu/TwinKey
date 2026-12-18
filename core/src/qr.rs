@@ -37,7 +37,7 @@ pub fn limits() -> image::Limits {
 
 pub fn scan(image: DynamicImage) -> Result<Account> {
     // A copied PNG can have transparent white space around its black modules.
-    let pixels = if image.color().has_alpha() {
+    let pixels = if image.has_alpha() {
         let luma_alpha = image.into_luma_alpha8();
         GrayImage::from_fn(luma_alpha.width(), luma_alpha.height(), |x, y| {
             let [gray, alpha] = luma_alpha.get_pixel(x, y).0.map(u16::from);

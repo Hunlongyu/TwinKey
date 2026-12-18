@@ -1,17 +1,21 @@
 use crate::{account::Result, vault::random};
-use keyring::{Entry, Error};
+#[cfg(target_os = "macos")]
+use apple_native_keyring_store::keychain::Store;
+use keyring_core::{Entry, Error, api::CredentialStoreApi};
 use ring::{aead, hmac};
 use twinkey_core::language::text as tr;
+#[cfg(target_os = "linux")]
+use zbus_secret_service_keyring_store::Store;
 use zeroize::Zeroizing;
 
 const CONTEXT: &[u8] = b"TwinKey Unix vault v1";
 
 fn entry(salt: &[u8; 16]) -> Result<Entry> {
-    Entry::new(
-        "io.github.hunlongyu.twinkey",
-        &data_encoding::HEXLOWER.encode(salt),
-    )
-    .map_err(|_| tr("无法访问系统密钥环。", "Could not access system keyring.").into())
+    // Reconnect on each unlock so a temporarily unavailable Secret Service can recover.
+    let user = data_encoding::HEXLOWER.encode(salt);
+    Store::new()
+        .and_then(|store| store.build("io.github.hunlongyu.twinkey", &user, None))
+        .map_err(|_| tr("无法访问系统密钥环。", "Could not access system keyring.").into())
 }
 
 pub fn bind(
@@ -104,6 +108,23 @@ mod tests {
         session::Session,
         vault::Location,
     };
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_secret_service_entries_with_the_keyring_3_default_target() {
+        let salt = random::<16>().unwrap();
+        let user = data_encoding::HEXLOWER.encode(&salt);
+        let attributes = std::collections::HashMap::from([("target", "default")]);
+        let legacy = Store::new()
+            .unwrap()
+            .build("io.github.hunlongyu.twinkey", &user, Some(&attributes))
+            .unwrap();
+        legacy.set_secret(&[42; 32]).unwrap();
+        let found = bind(&salt, &[7; 32], false);
+        legacy.delete_credential().unwrap();
+        found.unwrap();
+    }
+
     #[test]
     fn native_keyring_and_password_reopen_the_encrypted_vault() {
         let dir = tempfile::tempdir().unwrap();

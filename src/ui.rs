@@ -18,6 +18,7 @@ use nsh_core::element::{
     desktop::{MenuItem, popup_menu_at},
     input,
 };
+use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 #[cfg(windows)]
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -60,6 +61,9 @@ enum UpdateStatus {
     Failed,
 }
 
+#[cfg(windows)]
+type HelloResult = Result<(Option<Challenge>, HelloProof)>;
+
 #[derive(Clone, Copy)]
 struct Ui {
     english: Signal<bool>,
@@ -74,7 +78,7 @@ struct Ui {
     search: Signal<String>,
     toaster: Toaster,
     #[cfg(windows)]
-    verification: Stored<Option<Receiver<Result<(Option<Challenge>, HelloProof)>>>>,
+    verification: Stored<Option<Receiver<HelloResult>>>,
     #[cfg(windows)]
     verifying: Signal<bool>,
     #[cfg(windows)]
@@ -168,6 +172,35 @@ impl Ui {
         self.session.with(|s| s.active = Instant::now());
         true
     }
+    fn dialog_result<T>(self, page: Page, result: Result<Option<T>>) -> Option<T> {
+        // The vault may have locked while the native dialog was open.
+        if self.page.get_untracked() != page || !self.touch() {
+            return None;
+        }
+        match result {
+            Ok(selection) => selection,
+            Err(_) => {
+                self.toaster.show(tr(
+                    "无法打开系统文件选择器。",
+                    "Could not open system file picker.",
+                ));
+                None
+            }
+        }
+    }
+    fn open_file(self, dialog: OpenDialog, selected: impl FnOnce(PathBuf) + 'static) {
+        if !self.touch() {
+            return;
+        }
+        let page = self.page.get_untracked();
+        spawn(async move {
+            if let Some(mut paths) = self.dialog_result(page, pick_paths(dialog).await)
+                && let Some(path) = paths.pop()
+            {
+                selected(path);
+            }
+        });
+    }
     fn lock(self) {
         self.dav_cancelled.with(|flag| {
             flag.store(true, Ordering::Relaxed);
@@ -227,7 +260,7 @@ impl Ui {
                 let status = match result {
                     Ok(Some(update)) => {
                         if self.page.get_untracked() == Page::Home {
-                            self.toaster.show(twinkey_core::localized_format!(
+                            self.toaster.status(twinkey_core::localized_format!(
                                 "TwinKey {} 可更新，请在「设置」中查看。",
                                 "TwinKey {} is available. Open the Settings tab for details.",
                                 update.version
@@ -238,7 +271,7 @@ impl Ui {
                     Ok(None) => {
                         if manual && self.page.get_untracked() == Page::Vault {
                             self.toaster
-                                .show(tr("已是最新版本。", "You are up to date."));
+                                .status(tr("已是最新版本。", "You are up to date."));
                         }
                         UpdateStatus::Current
                     }
@@ -728,7 +761,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
             match u.session.with(|s| s.copy(id)) {
                 Ok(()) => {
                     u.changed();
-                    u.toaster.show(tr("已复制验证码", "Code copied"));
+                    u.toaster.status(tr("已复制验证码", "Code copied"));
                 }
                 Err(e) => u.toaster.show(e),
             }
@@ -738,7 +771,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
         if !u.touch() {
             return;
         }
-        let _ = popup_menu_at(
+        drop(popup_menu_at(
             vec![
                 MenuItem::new(tr("编辑账户", "Edit account"))
                     .on_select(move || u.go(Page::Edit(id))),
@@ -772,7 +805,7 @@ fn account_row(u: Ui, a: &Account, individual: bool) -> View {
                 }),
             ],
             event.page_position,
-        );
+        ));
     })
 }
 
@@ -1008,31 +1041,31 @@ fn export_page(u: Ui) -> AnyElement {
                     ));
                     return;
                 }
-                let Some(path) = rfd::FileDialog::new()
-                    .set_title(tr("导出加密备份", "Export encrypted backup"))
-                    .add_filter(
+                let dialog = SaveDialog::new()
+                    .title(tr("导出加密备份", "Export encrypted backup"))
+                    .filter(FileFilter::new(
                         tr("TwinKey 加密备份", "TwinKey encrypted backup"),
-                        &["twinkey"],
-                    )
-                    .set_file_name("TwinKey-backup.twinkey")
-                    .save_file()
-                else {
-                    return;
-                };
-                if !u.touch() || u.page.get_untracked() != Page::Export {
-                    return;
-                }
-                let result = password.with_untracked(|p| u.session.with(|s| s.export(&path, p)));
-                match result {
-                    Ok(()) => {
-                        password.set(String::new());
-                        confirm.set(String::new());
-                        u.go(Page::Vault);
-                        u.toaster
-                            .show(tr("加密备份已保存", "Encrypted backup saved"));
+                        ["twinkey"],
+                    ))
+                    .file_name("TwinKey-backup.twinkey");
+                spawn(async move {
+                    let Some(path) = u.dialog_result(Page::Export, pick_save_path(dialog).await)
+                    else {
+                        return;
+                    };
+                    let result =
+                        password.with_untracked(|p| u.session.with(|s| s.export(&path, p)));
+                    match result {
+                        Ok(()) => {
+                            password.set(String::new());
+                            confirm.set(String::new());
+                            u.go(Page::Vault);
+                            u.toaster
+                                .status(tr("加密备份已保存", "Encrypted backup saved"));
+                        }
+                        Err(error) => u.toaster.show(error),
                     }
-                    Err(error) => u.toaster.show(error),
-                }
+                });
             },
         ));
     sheet(
@@ -1044,52 +1077,45 @@ fn export_page(u: Ui) -> AnyElement {
 }
 
 fn choose_backup(u: Ui) {
-    if u.touch()
-        && let Some(path) = rfd::FileDialog::new()
-            .set_title(tr("选择加密备份", "Select encrypted backup"))
-            .add_filter(
+    u.open_file(
+        OpenDialog::files()
+            .title(tr("选择加密备份", "Select encrypted backup"))
+            .filter(FileFilter::new(
                 tr(
                     "TwinKey、2FAGuard、Stratum 和 2FAS Auth 备份",
                     "TwinKey, 2FAGuard, Stratum and 2FAS Auth backups",
                 ),
-                &["twinkey", "2fabackup", "stratum", "authpro", "2fas"],
-            )
-            .pick_file()
-    {
-        u.go(Page::Restore(path));
-    }
+                ["twinkey", "2fabackup", "stratum", "authpro", "2fas"],
+            )),
+        move |path| u.go(Page::Restore(path)),
+    );
 }
 
 fn import_uri_list(u: Ui) {
-    if !u.touch() {
-        return;
-    }
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr("导入 TOTP 账户文本", "Import TOTP account list"))
-        .add_filter(tr("TOTP 账户文本", "TOTP account list"), &["txt"])
-        .pick_file()
-    else {
-        return;
-    };
-    if !u.touch() {
-        return;
-    }
-    match u.session.with(|s| s.import_uri_list(&path)) {
-        Ok(0) => u.toaster.show(tr(
-            "文件中的账户都已存在。",
-            "All accounts in this file are already in your vault.",
-        )),
-        Ok(n) => {
-            u.changed();
-            u.go(Page::Home);
-            u.toaster.show(twinkey_core::localized_format!(
-                "已导入 {n} 个新账户",
-                "Imported {n} new accounts"
-            ));
-            u.upload_pending();
+    let dialog = OpenDialog::files()
+        .title(tr("导入 TOTP 账户文本", "Import TOTP account list"))
+        .filter(FileFilter::new(
+            tr("TOTP 账户文本", "TOTP account list"),
+            ["txt"],
+        ));
+    u.open_file(dialog, move |path| {
+        match u.session.with(|s| s.import_uri_list(&path)) {
+            Ok(0) => u.toaster.status(tr(
+                "文件中的账户都已存在。",
+                "All accounts in this file are already in your vault.",
+            )),
+            Ok(n) => {
+                u.changed();
+                u.go(Page::Home);
+                u.toaster.status(twinkey_core::localized_format!(
+                    "已导入 {n} 个新账户",
+                    "Imported {n} new accounts"
+                ));
+                u.upload_pending();
+            }
+            Err(e) => u.toaster.show(e),
         }
-        Err(e) => u.toaster.show(e),
-    }
+    });
 }
 
 fn setting_row(
@@ -1302,7 +1328,7 @@ fn restore_page(u: Ui, path: PathBuf) -> AnyElement {
                     password.set(String::new());
                     u.changed();
                     u.go(Page::Home);
-                    u.toaster.show(twinkey_core::localized_format!("已恢复 {n} 个账户", "Restored {n} accounts"));
+                    u.toaster.status(twinkey_core::localized_format!("已恢复 {n} 个账户", "Restored {n} accounts"));
                     if n > 0 {
                         u.upload_pending();
                     }
@@ -1530,16 +1556,11 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                     )
                     .child(
                         secondary(tr("选择二维码图片", "Select QR image"), move || {
-                            if !u.touch() {
-                                return;
-                            }
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter(tr("二维码图片", "QR image"), &["png", "jpg", "jpeg"])
-                                .pick_file()
-                                && u.page.get_untracked() == Page::Add
-                            {
-                                read_image(qr::Source::File(path));
-                            }
+                            let dialog = OpenDialog::files().filter(FileFilter::new(
+                                tr("二维码图片", "QR image"),
+                                ["png", "jpg", "jpeg"],
+                            ));
+                            u.open_file(dialog, move |path| read_image(qr::Source::File(path)));
                         })
                         .flex_1()
                         .disabled(move || busy.get()),
@@ -1643,38 +1664,33 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
     let loading = signal(false);
     let editor = Owner::current();
     let select_icon = move || {
-        if !u.touch() || loading.get_untracked() {
+        if loading.get_untracked() {
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
-            .set_title(tr("选择账户图标", "Select account icon"))
-            .add_filter(
+        let dialog = OpenDialog::files()
+            .title(tr("选择账户图标", "Select account icon"))
+            .filter(FileFilter::new(
                 tr("图标图片", "Icon image"),
-                &["svg", "png", "jpg", "jpeg", "bmp"],
-            )
-            .pick_file()
-        else {
-            return;
-        };
-        if !u.touch() || u.page.get_untracked() != Page::Edit(id) {
-            return;
-        }
-        loading.set(true);
+                ["svg", "png", "jpg", "jpeg", "bmp"],
+            ));
         editor.run(|| {
-            spawn(async move {
-                let result = blocking(move || CustomIcon::from_file(&path)).await;
-                loading.set(false);
-                if !u.touch() || u.page.get_untracked() != Page::Edit(id) {
-                    return;
-                }
-                match result {
-                    Ok(Ok(icon)) => custom.set(Some(icon)),
-                    Ok(Err(e)) => u.toaster.show(e),
-                    Err(_) => u.toaster.show(tr(
-                        "图标读取中断，请重试。",
-                        "Icon read interrupted. Try again.",
-                    )),
-                }
+            u.open_file(dialog, move |path| {
+                loading.set(true);
+                spawn(async move {
+                    let result = blocking(move || CustomIcon::from_file(&path)).await;
+                    loading.set(false);
+                    if !u.touch() || u.page.get_untracked() != Page::Edit(id) {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(icon)) => custom.set(Some(icon)),
+                        Ok(Err(e)) => u.toaster.show(e),
+                        Err(_) => u.toaster.show(tr(
+                            "图标读取中断，请重试。",
+                            "Icon read interrupted. Try again.",
+                        )),
+                    }
+                });
             })
         });
     };
