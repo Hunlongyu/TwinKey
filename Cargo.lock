@@ -4034,7 +4034,7 @@ dependencies = [
 
 [[package]]
 name = "twinkey"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "apple-native-keyring-store",
  "arboard",
