@@ -56,6 +56,7 @@ fn TwinKey() -> impl IntoElement {
         .title(WINDOW_TITLE)
         .attributes(attributes)
         .default_size(size(px(440.), px(748.)))
+        .default_position(nsh_core::desktop::WindowPosition::Center)
         .content(|| {
             let window = desktop::current_window();
             desktop::on_reopen(move || window.focus());

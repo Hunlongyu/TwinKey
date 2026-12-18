@@ -81,6 +81,6 @@ The Windows vault lives at `%LOCALAPPDATA%\TwinKey\vault-v3.twinkey` and is encr
 
 On Android the vault uses AES-256-GCM with a key held in Android Keystore. On macOS and Linux, the device key lives in the login Keychain or Secret Service. Remove or replace devices only after exporting an encrypted backup.
 
-Desktop service icons are downloaded on demand from Iconify; requests contain only a catalog name or icon ID. Cached icons live in `%LOCALAPPDATA%\TwinKey\icons`, and the app falls back to initials when offline.
+The desktop app checks for custom and cached icons first. When it needs an icon, TwinKey matches service names locally against public catalogs from Iconify and [theSVG](https://thesvg.org/docs/api). It requests only catalogs and matching public icon IDs. Icon requests never include account names, secrets or codes. On Windows, the cache lives in `%LOCALAPPDATA%\TwinKey\icons`. Offline, the app shows initials for uncached icons.
 
-Brand icons come from [SVG Logos](https://github.com/gilbarbara/logos), [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md), and [Arcticons](https://github.com/Arcticons-Team/Arcticons) under their respective licenses and trademark rules.
+TwinKey checks [SVG Logos](https://github.com/gilbarbara/logos), [theSVG](https://thesvg.org/), [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md), and [Arcticons](https://github.com/Arcticons-Team/Arcticons) in that order. Each brand icon is subject to its own license and trademark rules.

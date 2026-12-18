@@ -81,6 +81,6 @@ Windows 账户库位于 `%LOCALAPPDATA%\TwinKey\vault-v3.twinkey`，使用当前
 
 Android 使用 AES-256-GCM 加密账户库，密钥保存在 Android Keystore。macOS 和 Linux 的设备密钥保存在登录钥匙串或 Secret Service。卸载或更换设备前，请先导出加密备份。
 
-桌面版服务图标按需从 Iconify 下载，请求只包含目录名或图标 ID。图标缓存在 `%LOCALAPPDATA%\TwinKey\icons`，离线且没有缓存时显示服务首字。
+桌面版优先显示自定义图标或本地缓存。需要下载时，TwinKey 在本地匹配 Iconify 和 [theSVG](https://thesvg.org/docs/api) 的公开目录，只请求目录和匹配到的公开图标 ID。图标请求不会发送账户名、密钥或验证码。Windows 上的图标缓存位于 `%LOCALAPPDATA%\TwinKey\icons`。离线且没有缓存时显示服务首字。
 
-品牌图标来自 [SVG Logos](https://github.com/gilbarbara/logos)、[Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md) 和 [Arcticons](https://github.com/Arcticons-Team/Arcticons)，适用各自的许可证和商标规则。
+品牌图标依次从 [SVG Logos](https://github.com/gilbarbara/logos)、[theSVG](https://thesvg.org/)、[Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md) 和 [Arcticons](https://github.com/Arcticons-Team/Arcticons) 获取，适用各自的许可证和商标规则。

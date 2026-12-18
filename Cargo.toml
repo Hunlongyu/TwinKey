@@ -1,6 +1,6 @@
 [package]
 name = "twinkey"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 publish = false
 
@@ -27,7 +27,7 @@ nsh-updater = "=0.10.0"
 tokio = { version = "1", features = ["sync"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 clipboard-win = "5"
-ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy", "gzip"] }
 windows = { version = "0.101", features = ["Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -39,7 +39,7 @@ nsh-platform-linux = { version = "=0.10.0", default-features = false }
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
-ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 dirs = "7"
 keyring-core = "1.1"
