@@ -1,6 +1,6 @@
 [package]
 name = "twinkey"
-version = "0.2.8"
+version = "0.2.9"
 edition = "2024"
 publish = false
 
@@ -10,8 +10,8 @@ resolver = "3"
 
 [dependencies]
 twinkey-core = { path = "core" }
-nsh-base = { version = "=0.10.0", default-features = false }
-nsh-core = "=0.10.0"
+nsh-base = { version = "=0.11.0", default-features = false }
+nsh-core = "=0.11.0"
 ring = "0.17"
 data-encoding = "2"
 serde = { version = "1", features = ["derive"] }
@@ -22,8 +22,8 @@ zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "=0.10.0", default-features = false }
-nsh-updater = "=0.10.0"
+nsh-platform-windows = { version = "=0.11.0", default-features = false }
+nsh-updater = "=0.11.0"
 tokio = { version = "1", features = ["sync"] }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 clipboard-win = "5"
@@ -31,11 +31,11 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls-no-d
 windows = { version = "0.101", features = ["Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.10.0", default-features = false }
+nsh-platform-macos = { version = "=0.11.0", default-features = false }
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.10.0", default-features = false }
+nsh-platform-linux = { version = "=0.11.0", default-features = false }
 zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]

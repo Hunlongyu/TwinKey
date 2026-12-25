@@ -52,10 +52,12 @@ Install packages and SHA-256 checksums are listed on the [latest release](https:
 ## First run
 
 1. Create the vault and choose a vault password of at least 6 characters, or bind Windows Hello on Windows.
-2. Open **Add account** and enter the service name, account name, and the Base32 secret. You can also paste an `otpauth://totp/` link, open a QR code image, or paste a screenshot with `Ctrl+V`.
+2. On desktop, **Add account** opens **QR code / link** by default. Select a QR code image or paste an `otpauth://totp/` link. On Windows, you can also paste a screenshot with `Ctrl+V`. To use a Base32 secret, select **Manual entry** and enter the service name, account name, and secret.
 3. Click any account row to copy its current code. Press `Ctrl+L` to lock immediately; the vault also locks after 5 minutes idle.
 
-Codes support SHA-1, SHA-256, and SHA-512, 6 or 8 digits, and 1–300 second periods. If a service keeps rejecting codes, check the account parameters and your system clock.
+For manual entry, expand **Advanced options** to select SHA-1, SHA-256, or SHA-512 and a 6- or 8-digit code. Enter a whole number of seconds from 1 to 300 or use the minus and plus buttons. The defaults are SHA-1, 6 digits, and 30 seconds. If a service keeps rejecting codes, check the account parameters and your system clock.
+
+In an Android file manager, select a QR image (PNG, JPEG, or BMP) or a backup (`.twinkey`, `.2fabackup`, `.stratum`, `.authpro`, or `.2fas`) and choose **Open with → TwinKey**. Unlock the vault, check the file name, and confirm the import. If TwinKey is missing from the list, choose the file inside the app instead. Local imports work offline.
 
 ## Backup and migration
 

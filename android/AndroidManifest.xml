@@ -17,6 +17,10 @@
         android:supportsRtl="true"
         android:theme="@style/TwinKeyTheme">
         <meta-data android:name="com.longbridge.nsh.RUST" android:value="true" />
+        <!-- NSH's ShareReceiver checks the provider's MIME type before copying.
+             Document providers commonly use octet-stream for backup suffixes. -->
+        <meta-data android:name="com.longbridge.nsh.SHARE_MIME_TYPES"
+            android:value="image/png image/jpeg image/bmp image/x-ms-bmp application/octet-stream application/json application/x-twinkey" />
         <!-- Serves the app's own files to the apps that open them
             (`SystemUi.openPath`): the authority matches what
             `FilesProvider.uriFor` builds. -->
@@ -25,11 +29,24 @@
             android:exported="false"
             android:grantUriPermissions="true" />
         <activity android:name="com.longbridge.nsh.AppActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/bmp" />
+                <data android:mimeType="image/x-ms-bmp" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/x-twinkey" />
             </intent-filter>
         </activity>
         <provider android:name="io.github.hunlongyu.twinkey.VaultPlatform" android:authorities="io.github.hunlongyu.twinkey.vault-init" android:exported="false" />

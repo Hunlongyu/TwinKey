@@ -2,6 +2,8 @@ use nsh_core::prelude::*;
 #[cfg(target_os = "android")]
 #[path = "../../ui/feedback.rs"]
 mod feedback;
+#[cfg(any(target_os = "android", test))]
+mod incoming;
 #[cfg(target_os = "android")]
 #[path = "../../ui/otp.rs"]
 mod otp;
@@ -42,5 +44,7 @@ pub fn App() -> impl IntoElement {
 nsh::main!(
     nsh_core::element::Root::of::<App>()
         .app_id("io.github.hunlongyu.twinkey")
+        // NSH delivers its private copies of content:// documents as file URLs.
+        .url_schemes(["file"])
         .appearance(nsh_core::element::Appearance::System)
 );

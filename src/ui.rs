@@ -1,6 +1,6 @@
 use crate::settings;
 use crate::{
-    account::{Account, Hash, Result},
+    account::{Account, Result},
     design::*,
     feedback::Toaster,
     logos::{self, Logos},
@@ -18,7 +18,6 @@ use nsh_core::element::{
     desktop::{MenuItem, popup_menu_at},
     input,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 #[cfg(windows)]
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -32,6 +31,8 @@ use std::{
 };
 use twinkey_core::icon::{CustomIcon, ICON_SIDE};
 use twinkey_core::language::text as tr;
+#[path = "../ui/advanced.rs"]
+mod advanced;
 mod dav;
 
 #[derive(Clone, PartialEq)]
@@ -188,15 +189,13 @@ impl Ui {
             }
         }
     }
-    fn open_file(self, dialog: OpenDialog, selected: impl FnOnce(PathBuf) + 'static) {
+    fn open_file(self, dialog: FileDialog, selected: impl FnOnce(PathBuf) + 'static) {
         if !self.touch() {
             return;
         }
         let page = self.page.get_untracked();
         spawn(async move {
-            if let Some(mut paths) = self.dialog_result(page, pick_paths(dialog).await)
-                && let Some(path) = paths.pop()
-            {
+            if let Some(path) = self.dialog_result(page, dialog.open_file().await) {
                 selected(path);
             }
         });
@@ -616,6 +615,7 @@ fn home_content(u: Ui, empty: bool) -> AnyElement {
                 .caret_color(|| resolved(ACCENT))
                 .selection_color(|| resolved(PRESSED))
                 .label(tr("搜索服务名称", "Search services"))
+                .auto_correct(false)
                 .placeholder(tr("搜索服务名称", "Search services"))
                 .value(move || u.search.get())
                 .on_change(move |v: &str| {
@@ -1041,7 +1041,7 @@ fn export_page(u: Ui) -> AnyElement {
                     ));
                     return;
                 }
-                let dialog = SaveDialog::new()
+                let dialog = file_dialog()
                     .title(tr("导出加密备份", "Export encrypted backup"))
                     .filter(FileFilter::new(
                         tr("TwinKey 加密备份", "TwinKey encrypted backup"),
@@ -1049,8 +1049,7 @@ fn export_page(u: Ui) -> AnyElement {
                     ))
                     .file_name("TwinKey-backup.twinkey");
                 spawn(async move {
-                    let Some(path) = u.dialog_result(Page::Export, pick_save_path(dialog).await)
-                    else {
+                    let Some(path) = u.dialog_result(Page::Export, dialog.save_file().await) else {
                         return;
                     };
                     let result =
@@ -1078,7 +1077,7 @@ fn export_page(u: Ui) -> AnyElement {
 
 fn choose_backup(u: Ui) {
     u.open_file(
-        OpenDialog::files()
+        file_dialog()
             .title(tr("选择加密备份", "Select encrypted backup"))
             .filter(FileFilter::new(
                 tr(
@@ -1092,7 +1091,7 @@ fn choose_backup(u: Ui) {
 }
 
 fn import_uri_list(u: Ui) {
-    let dialog = OpenDialog::files()
+    let dialog = file_dialog()
         .title(tr("导入 TOTP 账户文本", "Import TOTP account list"))
         .filter(FileFilter::new(
             tr("TOTP 账户文本", "TOTP account list"),
@@ -1392,14 +1391,14 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
     if let Some(id) = id {
         return edit_existing(u, id);
     }
-    let tab = signal(0usize);
+    const QR_OR_LINK: usize = 0;
+    const MANUAL: usize = 1;
+    let tab = signal(QR_OR_LINK);
     let issuer = signal(String::new());
     let name = signal(String::new());
     let secret = signal(String::new());
     let uri = signal(String::new());
-    let hash = signal(0usize);
-    let digits = signal(0usize);
-    let period = signal("30".to_string());
+    let parameters = advanced::Parameters::new();
     let advanced = signal(false);
     let preview: Signal<Option<Account>> = signal(None);
     let manual = move || {
@@ -1426,67 +1425,35 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                 secret,
                 true,
             ))
-            .child(secondary(
-                tr("高级参数", "Advanced options"),
-                move || {
+            .child(
+                secondary(tr("高级参数", "Advanced options"), move || {
                     if u.touch() {
                         advanced.update(|v| *v = !*v)
                     }
-                },
-            ))
+                })
+                .accessibility_state(move || nsh_core::AccessibilityState {
+                    expanded: Some(advanced.get()),
+                    ..Default::default()
+                }),
+            )
             .child(when(
                 move || advanced.get(),
-                move || {
-                    view()
-                        .gap(px(7.))
-                        .child(note(tr("散列算法", "Hash algorithm")))
-                        .child(
-                            row()
-                                .gap(px(4.))
-                                .child(choice(u, "SHA1", 0, hash))
-                                .child(choice(u, "SHA256", 1, hash))
-                                .child(choice(u, "SHA512", 2, hash)),
-                        )
-                        .child(note(tr("验证码位数", "Code length")))
-                        .child(
-                            row()
-                                .gap(px(4.))
-                                .child(choice(u, tr("6 位", "6 digits"), 0, digits))
-                                .child(choice(u, tr("8 位", "8 digits"), 1, digits)),
-                        )
-                        .child(field(
-                            u,
-                            tr("有效期（秒）", "Period (seconds)"),
-                            "30",
-                            period,
-                            false,
-                        ))
-                },
+                move || parameters.controls(move || u.touch()),
             ))
             .child(primary(tr("保存账户", "Save account"), move || {
-                let result = period
-                    .get_untracked()
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|_| {
-                        tr(
-                            "有效期请输入 1–300 的整数。",
-                            "Enter a whole number from 1 to 300 seconds.",
-                        )
-                        .to_owned()
-                    })
-                    .and_then(|p| {
-                        secret.with_untracked(|s| {
-                            Account::manual(
-                                &issuer.get_untracked(),
-                                &name.get_untracked(),
-                                s,
-                                [Hash::SHA1, Hash::SHA256, Hash::SHA512][hash.get_untracked()],
-                                if digits.get_untracked() == 0 { 6 } else { 8 },
-                                p,
-                            )
-                        })
-                    });
+                let Some((hash, digits, seconds)) = parameters.read(advanced) else {
+                    return;
+                };
+                let result = secret.with_untracked(|s| {
+                    Account::manual(
+                        &issuer.get_untracked(),
+                        &name.get_untracked(),
+                        s,
+                        hash,
+                        digits,
+                        seconds,
+                    )
+                });
                 match result {
                     Ok(a) => add_account(u, a),
                     Err(e) => u.toaster.show(e),
@@ -1498,7 +1465,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
         let read_image = move |source: qr::Source| {
             if busy.get_untracked()
                 || u.page.get_untracked() != Page::Add
-                || tab.get_untracked() != 1
+                || tab.get_untracked() != QR_OR_LINK
                 || !u.touch()
             {
                 return;
@@ -1515,7 +1482,10 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                     .into())
                 });
                 busy.set(false);
-                if u.page.get_untracked() != Page::Add || tab.get_untracked() != 1 || !u.touch() {
+                if u.page.get_untracked() != Page::Add
+                    || tab.get_untracked() != QR_OR_LINK
+                    || !u.touch()
+                {
                     return;
                 }
                 match result {
@@ -1556,7 +1526,7 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
                     )
                     .child(
                         secondary(tr("选择二维码图片", "Select QR image"), move || {
-                            let dialog = OpenDialog::files().filter(FileFilter::new(
+                            let dialog = file_dialog().filter(FileFilter::new(
                                 tr("二维码图片", "QR image"),
                                 ["png", "jpg", "jpeg"],
                             ));
@@ -1630,10 +1600,15 @@ fn editor(u: Ui, id: Option<u64>) -> AnyElement {
         .child(
             row()
                 .gap(px(5.))
-                .child(choice(u, tr("手动输入", "Manual entry"), 0, tab))
-                .child(choice(u, tr("二维码 / 链接", "QR code / link"), 1, tab)),
+                .child(choice(
+                    u,
+                    tr("二维码 / 链接", "QR code / link"),
+                    QR_OR_LINK,
+                    tab,
+                ))
+                .child(choice(u, tr("手动输入", "Manual entry"), MANUAL, tab)),
         )
-        .child(when(move || tab.get() == 0, manual).otherwise(import));
+        .child(when(move || tab.get() == QR_OR_LINK, import).otherwise(manual));
     sheet(u, tr("添加账户", "Add account"), Page::Home, body)
 }
 fn edit_existing(u: Ui, id: u64) -> AnyElement {
@@ -1667,7 +1642,7 @@ fn edit_existing(u: Ui, id: u64) -> AnyElement {
         if loading.get_untracked() {
             return;
         }
-        let dialog = OpenDialog::files()
+        let dialog = file_dialog()
             .title(tr("选择账户图标", "Select account icon"))
             .filter(FileFilter::new(
                 tr("图标图片", "Icon image"),

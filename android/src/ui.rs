@@ -1,6 +1,9 @@
+use crate::incoming::{Opened, Pick};
 use crate::settings;
 use twinkey_core::language::text as tr;
 mod account_edit;
+#[path = "../../ui/advanced.rs"]
+mod advanced;
 mod dav;
 use crate::{feedback::Toaster, platform, store::Vault};
 use nsh_core::{platform::Lifecycle, prelude::*};
@@ -13,7 +16,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use twinkey_core::{
-    account::{Account, Hash, Result},
+    account::{Account, Result},
     qr, vault,
 };
 use zeroize::Zeroizing;
@@ -33,10 +36,29 @@ enum Page {
     Export,
     Import,
 }
-#[derive(Clone, Copy, PartialEq)]
-enum Pick {
-    Backup,
-    Qr,
+enum Document {
+    Chosen(Pick, String),
+    Opened(Opened),
+}
+
+impl Document {
+    fn kind(&self) -> Pick {
+        match self {
+            Self::Chosen(kind, _) => *kind,
+            Self::Opened(file) => file.kind,
+        }
+    }
+
+    fn read(&self, password: &str) -> Result<Vec<Account>> {
+        let mut bytes = match self {
+            Self::Chosen(kind, uri) => platform::read_document(uri, kind.limit() as i32)?,
+            Self::Opened(file) => file.read()?,
+        };
+        match self.kind() {
+            Pick::Qr => qr::from_bytes(&bytes).map(|account| vec![account]),
+            Pick::Backup => vault::read_backup_bytes(&mut bytes, password),
+        }
+    }
 }
 #[derive(Clone, Copy)]
 struct Ui {
@@ -56,7 +78,7 @@ struct Ui {
     dav_task: Signal<dav::Task>,
     dav_cancel: Stored<Arc<AtomicBool>>,
     tls_ready: bool,
-    document: Stored<Option<(Pick, String)>>,
+    document: Signal<Option<Arc<Document>>>,
     picked_icon: Stored<Option<account_edit::Picked>>,
 }
 
@@ -203,7 +225,7 @@ impl Ui {
     fn saved(self, result: Result<usize>, destination: Page) {
         match result {
             Ok(n) => {
-                self.document.replace(None);
+                self.document.set(None);
                 self.changed();
                 self.go(destination);
                 self.toaster.status(if n == 0 {
@@ -226,18 +248,65 @@ impl Ui {
                 )
                 .await
                 {
-                    Ok(Some(uri)) => {
-                        self.document.replace(Some((kind, uri)));
+                    Ok(Some(uri)) if self.document.with_untracked(Option::is_none) => {
+                        self.document
+                            .set(Some(Arc::new(Document::Chosen(kind, uri))));
                         self.go(Page::Import);
                     }
-                    Ok(None) => (),
+                    Ok(_) => (),
                     Err(e) => self.toaster.show(e),
                 }
             })
         });
     }
+    fn receive_files(self) {
+        let Some(cache) = nsh_core::cache_dir() else {
+            return;
+        };
+        spawn(async move {
+            loop {
+                let paths = next_open_files().await;
+                if paths.is_empty() {
+                    return;
+                }
+                for path in paths {
+                    let file = match Opened::take(&cache, &path) {
+                        Ok(file) => file,
+                        Err(e) => {
+                            self.toaster.show(e);
+                            continue;
+                        }
+                    };
+                    if self.vault.with(|v| v.is_some()) && self.active.with(|v| v.elapsed() >= IDLE)
+                    {
+                        self.lock();
+                    }
+                    let page = self.page.get_untracked();
+                    // Never replace a pending selection or interrupt an edit.
+                    if self.document.with_untracked(Option::is_some)
+                        || self.picked_icon.with(|p| p.is_some())
+                        || !matches!(page, Page::Locked | Page::Home | Page::Tools)
+                        || (page != Page::Locked && self.busy.get_untracked())
+                    {
+                        self.toaster.show(tr(
+                            "请完成当前操作，再打开文件。",
+                            "Finish the current action before opening another file.",
+                        ));
+                        continue;
+                    }
+                    self.document.set(Some(Arc::new(Document::Opened(file))));
+                    if page != Page::Locked {
+                        self.go(Page::Import);
+                    }
+                }
+            }
+        });
+    }
     fn back(self) -> bool {
         match self.page.get_untracked() {
+            Page::Locked if self.document.with_untracked(Option::is_some) => {
+                self.document.set(None);
+            }
             Page::Locked => return false,
             Page::Home => {
                 self.lock();
@@ -246,8 +315,11 @@ impl Ui {
             Page::Delete(id) => self.go(Page::Edit(id)),
             Page::WebDav | Page::Export => self.go(Page::Tools),
             Page::Import => {
-                self.document.replace(None);
-                self.go(Page::Tools);
+                let external = self
+                    .document
+                    .with_untracked(|d| matches!(d.as_deref(), Some(Document::Opened(_))));
+                self.document.set(None);
+                self.go(if external { Page::Home } else { Page::Tools });
             }
             _ => self.go(Page::Home),
         }
@@ -280,7 +352,7 @@ pub fn root() -> AnyElement {
         dav_task: signal(dav::Task::Idle),
         dav_cancel: stored(Arc::new(AtomicBool::new(false))),
         tls_ready: platform::init_tls().is_ok(),
-        document: stored(None),
+        document: signal_with(None, SignalEquals::Never),
         picked_icon: stored(None),
     };
     let shared = computed(move || {
@@ -303,6 +375,7 @@ pub fn root() -> AnyElement {
             untracked(|| u.lock());
         }
     });
+    u.receive_files();
     on_back_press(move || u.back());
     set_interval(Duration::from_secs(1), move || {
         if u.vault.with(|v| v.is_some()) && u.active.with(|v| v.elapsed() >= IDLE) {
@@ -410,7 +483,7 @@ fn unlock(u: Ui) -> AnyElement {
                         u.go(
                             if let Some(id) = u.picked_icon.with(|p| p.as_ref().map(|p| p.id)) {
                                 Page::Edit(id)
-                            } else if u.document.with(|d| d.is_some()) {
+                            } else if u.document.with_untracked(Option::is_some) {
                                 Page::Import
                             } else {
                                 Page::Home
@@ -427,6 +500,14 @@ fn unlock(u: Ui) -> AnyElement {
     };
     let (password_input, confirm_input) = crate::password::inputs(new, submit);
     let mut form = panel()
+        .child(when(
+            move || u.document.with(Option::is_some),
+            move || {
+                button(tr("取消待导入的文件", "Cancel pending import"), false, move || {
+                    u.document.set(None);
+                })
+            },
+        ))
         .child(label(
             if new {
                 tr("创建账户库", "Create vault")
@@ -659,9 +740,7 @@ fn add(u: Ui) -> AnyElement {
     let name = signal(String::new());
     let seed = secret();
     let advanced = signal(false);
-    let algorithm = signal("SHA1".to_string());
-    let digits = signal("6".to_string());
-    let period = signal("30".to_string());
+    let parameters = advanced::Parameters::new();
     let uri = secret();
     let by_link = signal(false);
     content(
@@ -719,37 +798,25 @@ fn add(u: Ui) -> AnyElement {
                             seed,
                             true,
                         ))
-                        .child(button(
-                            tr("高级参数", "Advanced options"),
-                            false,
-                            move || advanced.update(|v| *v = !*v),
-                        ))
+                        .child(
+                            button(tr("高级参数", "Advanced options"), false, move || {
+                                u.touch();
+                                advanced.update(|v| *v = !*v);
+                            })
+                            .accessibility_state(move || {
+                                nsh_core::AccessibilityState {
+                                    expanded: Some(advanced.get()),
+                                    ..Default::default()
+                                }
+                            }),
+                        )
                         .child(when(
                             move || advanced.get(),
                             move || {
-                                view()
-                                    .gap(px(12.))
-                                    .child(field(
-                                        u,
-                                        tr("算法", "Algorithm"),
-                                        tr("SHA1、SHA256 或 SHA512", "SHA1, SHA256 or SHA512"),
-                                        algorithm,
-                                        false,
-                                    ))
-                                    .child(field(
-                                        u,
-                                        tr("验证码位数", "Code length"),
-                                        tr("6 或 8", "6 or 8"),
-                                        digits,
-                                        false,
-                                    ))
-                                    .child(field(
-                                        u,
-                                        tr("有效期（秒）", "Period (seconds)"),
-                                        "1–300",
-                                        period,
-                                        false,
-                                    ))
+                                parameters.controls(move || {
+                                    u.touch();
+                                    true
+                                })
                             },
                         ))
                 }
@@ -758,27 +825,23 @@ fn add(u: Ui) -> AnyElement {
                 tr("保存账户", "Save account"),
                 true,
                 move || {
-                    let parsed =
-                        if by_link.get_untracked() {
-                            uri.with_untracked(|v| Account::from_uri(v))
-                        } else {
-                            (|| {
-                                Account::manual(
-                                    &issuer.get_untracked(),
-                                    &name.get_untracked(),
-                                    &seed.get_untracked(),
-                                    Hash::parse(algorithm.get_untracked().trim())?,
-                                    digits.get_untracked().trim().parse().map_err(|_| {
-                                        tr("验证码位数无效。", "Invalid code length.")
-                                    })?,
-                                    period
-                                        .get_untracked()
-                                        .trim()
-                                        .parse()
-                                        .map_err(|_| tr("有效期无效。", "Invalid period."))?,
-                                )
-                            })()
+                    let parsed = if by_link.get_untracked() {
+                        uri.with_untracked(|v| Account::from_uri(v))
+                    } else {
+                        let Some((hash, digits, seconds)) = parameters.read(advanced) else {
+                            return;
                         };
+                        seed.with_untracked(|s| {
+                            Account::manual(
+                                &issuer.get_untracked(),
+                                &name.get_untracked(),
+                                s,
+                                hash,
+                                digits,
+                                seconds,
+                            )
+                        })
+                    };
                     u.saved(
                         parsed.and_then(|a| u.edit(|v| v.merge(vec![a], true))),
                         Page::Home,
@@ -921,9 +984,10 @@ fn export(u: Ui) -> AnyElement {
 }
 
 fn import(u: Ui) -> AnyElement {
-    let Some((kind, uri)) = u.document.get() else {
+    let Some(document) = u.document.get_untracked() else {
         return content(panel().child(note(tr("请重新选择文件。", "Select the file again."))));
     };
+    let kind = document.kind();
     let password = secret();
     let mut form = panel().child(label(
         if kind == Pick::Qr {
@@ -935,6 +999,21 @@ fn import(u: Ui) -> AnyElement {
         INK,
         FontWeight::BOLD,
     ));
+    if let Document::Opened(file) = document.as_ref() {
+        let name = &file.name;
+        form = form
+            .child(note(twinkey_core::localized_format!(
+                "来自其他应用的文件「{name}」。请确认来源可信后再导入。",
+                "Another app opened “{name}”. Import only if you trust its source."
+            )))
+            .child(button(
+                tr("取消导入", "Cancel import"),
+                false,
+                move || {
+                    u.back();
+                },
+            ));
+    }
     if kind == Pick::Backup {
         form = form
             .child(note(tr(
@@ -960,33 +1039,28 @@ fn import(u: Ui) -> AnyElement {
         },
         true,
         move || {
-            if u.busy.get_untracked() {
+            if u.busy.get_untracked() || u.page.get_untracked() != Page::Import {
                 return;
             }
             u.touch();
             let stamp = u.generation.get();
-            let uri = uri.clone();
+            let selected = document.clone();
+            let source = document.clone();
             let password = password.get_untracked();
             u.busy.set(true);
             u.toaster.status(tr("正在读取文件…", "Reading file…"));
             u.owner.run(|| {
                 spawn(async move {
-                    let result = blocking(move || match kind {
-                        Pick::Qr => {
-                            qr::from_bytes(&platform::read_document(&uri, 16 * 1024 * 1024)?)
-                                .map(|a| vec![a])
-                        }
-                        Pick::Backup => vault::read_backup_bytes(
-                            &mut platform::read_document(&uri, vault::LIMIT as i32)?,
-                            &password,
-                        ),
-                    })
-                    .await;
+                    let result = blocking(move || source.read(&password)).await;
                     if stamp != u.generation.get() {
                         return;
                     }
                     u.busy.set(false);
-                    if u.page.get_untracked() != Page::Import {
+                    if u.page.get_untracked() != Page::Import
+                        || !u.document.with_untracked(|current| {
+                            current.as_ref().is_some_and(|d| Arc::ptr_eq(d, &selected))
+                        })
+                    {
                         return;
                     }
                     let rows = result

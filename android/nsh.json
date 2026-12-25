@@ -1,12 +1,24 @@
 {
   "name": "TwinKey",
   "id": "io.github.hunlongyu.twinkey",
-  "version": "0.2.8",
-  "build": 8,
+  "version": "0.2.9",
+  "build": 9,
   "rust": ".",
   "root": "App",
   "icon": "build/twinkey.png",
   "appearance": "system",
+  "fileTypes": [
+    {
+      "name": "QR image",
+      "extensions": ["png", "jpg", "jpeg", "bmp"],
+      "mimeTypes": ["image/png", "image/jpeg", "image/bmp", "image/x-ms-bmp"]
+    },
+    {
+      "name": "Authenticator backup",
+      "extensions": ["twinkey", "2fabackup", "stratum", "authpro", "2fas"],
+      "mimeTypes": ["application/octet-stream", "application/json", "application/x-twinkey"]
+    }
+  ],
   "capabilities": { "openUrl": { "schemes": ["https"] } },
   "android": {
     "minSdk": 26,
